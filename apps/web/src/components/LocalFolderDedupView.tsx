@@ -17,7 +17,7 @@ import { AlertBanner, Button, Modal, Pill, Switch, type SelectOption } from './u
 interface LocalFolderDedupViewProps {
   folders: LocalMusicFolderDto[];
   onNotify: (msg: string, isError?: boolean) => void;
-  onQuarantined?: () => void;
+  onQuarantined?: (handoff: { folderIds: string[]; trackIds: string[] }) => void;
 }
 
 type ResultTab = 'exact' | 'fuzzy';
@@ -293,7 +293,7 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
         skipped: result.batch.skippedCount,
         failed: result.batch.failedCount,
       }), result.batch.failedCount > 0);
-      onQuarantined?.();
+      onQuarantined?.({ folderIds: [...selectedFolderIds], trackIds: selectedQuarantine.keeperTrackIds });
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
