@@ -1689,7 +1689,7 @@ export const ReorderLocalMusicFoldersSchema = z.object({
 export type ReorderLocalMusicFoldersInput = z.infer<typeof ReorderLocalMusicFoldersSchema>;
 
 export const LocalFolderDedupScanSchema = z.object({
-  folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
+  folderIds: z.array(z.string().trim().min(1)).min(1).refine(
     (folderIds) => new Set(folderIds).size === folderIds.length,
     '目录不能重复',
   ),

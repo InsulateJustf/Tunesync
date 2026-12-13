@@ -263,18 +263,27 @@ function getActiveCandidate(
   return item.selectedCandidate ?? null;
 }
 
+function tabFromLocation(): MainTab {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('localView') === 'dedup') return 'local_folders';
+  const tab = params.get('transferTab');
+  return tab === 'export' || tab === 'local_folders' ? tab : 'import';
+}
+
+function writeTransferTab(tab: MainTab): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('transferTab', tab);
+  if (tab === 'local_folders') url.searchParams.set('localView', 'dedup');
+  else url.searchParams.delete('localView');
+  window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
 export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPageProps) {
   const { t, isEn } = useI18n();
-  const [activeTab, setActiveTab] = useState<MainTab>(() =>
-    new URLSearchParams(window.location.search).get('localView') === 'dedup' ? 'local_folders' : 'import',
-  );
+  const [activeTab, setActiveTab] = useState<MainTab>(tabFromLocation);
 
   useEffect(() => {
-    const onPopState = () => {
-      if (new URLSearchParams(window.location.search).get('localView') === 'dedup') {
-        setActiveTab('local_folders');
-      }
-    };
+    const onPopState = () => setActiveTab(tabFromLocation());
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
@@ -739,6 +748,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
       tracks,
       warnings: [],
     });
+    writeTransferTab('import');
     setActiveTab('import');
     onNotify(
       t('transfer.parsedTracks', {
@@ -921,6 +931,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
     });
     setExportSourceMode('parsed');
     setExportPreview(null);
+    writeTransferTab('export');
     setActiveTab('export');
   };
 
@@ -1260,11 +1271,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             role="tab"
             aria-selected={activeTab === 'import'}
             onClick={() => {
-              if (new URLSearchParams(window.location.search).has('localView')) {
-                const url = new URL(window.location.href);
-                url.searchParams.delete('localView');
-                window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
-              }
+              writeTransferTab('import');
               setActiveTab('import');
             }}
             className={cn(
@@ -1296,11 +1303,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             aria-selected={activeTab === 'export'}
             onClick={() => {
               stopPreviewAudio();
-              if (new URLSearchParams(window.location.search).has('localView')) {
-                const url = new URL(window.location.href);
-                url.searchParams.delete('localView');
-                window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
-              }
+              writeTransferTab('export');
               setActiveTab('export');
             }}
             className={cn(
@@ -1327,6 +1330,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             aria-selected={activeTab === 'local_folders'}
             onClick={() => {
               stopPreviewAudio();
+              writeTransferTab('local_folders');
               setActiveTab('local_folders');
             }}
             className={cn(

@@ -276,22 +276,26 @@ export class LocalMusicFolderService {
   }
 
   listTracksForFolders(folderIds: string[]): LocalMusicTrackDto[] {
+    const requestedFolderIds = new Set(folderIds);
     const folderPaths = new Map(
       this.ctx.db
         .select({ id: localMusicFolders.id, folderPath: localMusicFolders.folderPath })
         .from(localMusicFolders)
         .all()
-        .filter((folder) => folderIds.includes(folder.id))
+        .filter((folder) => requestedFolderIds.has(folder.id))
         .map((folder) => [folder.id, folder.folderPath]),
     );
     if (folderPaths.size !== new Set(folderIds).size) {
       throw new LocalFolderError('所选本地音乐目录不存在', 404);
     }
-    const rows = this.ctx.db
-      .select()
-      .from(localMusicTracks)
-      .where(inArray(localMusicTracks.folderId, folderIds))
-      .all();
+    const rows = [];
+    for (let offset = 0; offset < folderIds.length; offset += 500) {
+      rows.push(...this.ctx.db
+        .select()
+        .from(localMusicTracks)
+        .where(inArray(localMusicTracks.folderId, folderIds.slice(offset, offset + 500)))
+        .all());
+    }
     return rows.flatMap((row) => {
       const folderPath = folderPaths.get(row.folderId);
       return folderPath ? [this.toTrackDto(row, folderPath)] : [];

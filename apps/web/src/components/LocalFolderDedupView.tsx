@@ -10,7 +10,7 @@ import type {
   LocalMusicFolderDto,
 } from '@tunesync/shared';
 import { api } from '../api';
-import { localizeAuditMessage, useI18n, type TranslationKey } from '../lib/i18n';
+import { localizeAlertMessage, useI18n, type TranslationKey } from '../lib/i18n';
 import { AlertBanner, Button, Pill, Switch, type SelectOption } from './ui';
 
 interface LocalFolderDedupViewProps {
@@ -62,6 +62,24 @@ function initialSelections(result: LocalFolderDedupScanResultDto): Record<string
   return selections;
 }
 
+function defaultSelectedTrackIds(group: LocalFolderDedupGroupDto, keeperTrackId: string): string[] {
+  const pathsByInode = new Map<string, Set<string>>();
+  for (const entry of group.tracks) {
+    if (!entry.inodeKey) continue;
+    const paths = pathsByInode.get(entry.inodeKey) ?? new Set<string>();
+    paths.add(entry.track.absolutePath);
+    pathsByInode.set(entry.inodeKey, paths);
+  }
+  const keeper = group.tracks.find((entry) => entry.track.id === keeperTrackId);
+  return group.tracks
+    .filter((entry) => entry.track.id !== keeperTrackId)
+    .filter((entry) => !keeper?.inodeKey || entry.inodeKey !== keeper.inodeKey)
+    .filter((entry) => entry.inodeKey
+      ? (pathsByInode.get(entry.inodeKey)?.size ?? 0) === entry.linkCount
+      : entry.defaultSelectedForQuarantine)
+    .map((entry) => entry.track.id);
+}
+
 function getKeeperEntry(
   group: LocalFolderDedupGroupDto,
   keeperTrackId: string,
@@ -69,19 +87,6 @@ function getKeeperEntry(
   return group.tracks.find((entry) => entry.track.id === keeperTrackId);
 }
 
-function isHardlinkToKeeper(
-  group: LocalFolderDedupGroupDto,
-  entry: LocalFolderDedupTrackDto,
-  keeperTrackId: string,
-): boolean {
-  if (entry.track.id === keeperTrackId) return false;
-  const keeperEntry = getKeeperEntry(group, keeperTrackId);
-  if (keeperEntry?.inodeKey && entry.inodeKey) {
-    return keeperEntry.inodeKey === entry.inodeKey;
-  }
-  if (keeperTrackId === group.keeperTrackId) return entry.isHardlink;
-  return Boolean(keeperEntry?.isHardlink && entry.isHardlink);
-}
 
 function getGroupReclaimableBytes(
   group: LocalFolderDedupGroupDto,
@@ -94,8 +99,10 @@ function getGroupReclaimableBytes(
   const entriesByIdentity = new Map<string, LocalFolderDedupTrackDto[]>();
   for (const entry of group.tracks) {
     if (entry.track.id === selection.keeperTrackId) continue;
-    const sameAsKeeper = Boolean(keeperInodeKey && entry.inodeKey === keeperInodeKey);
-    if (sameAsKeeper || isHardlinkToKeeper(group, entry, selection.keeperTrackId)) continue;
+    const sameAsKeeper = keeperInodeKey && entry.inodeKey
+      ? entry.inodeKey === keeperInodeKey
+      : Boolean(keeper?.isHardlink && entry.isHardlink);
+    if (sameAsKeeper) continue;
     const identity = entry.inodeKey ?? `track:${entry.track.id}`;
     const siblings = entriesByIdentity.get(identity);
     if (siblings) siblings.push(entry);
@@ -104,22 +111,15 @@ function getGroupReclaimableBytes(
 
   let reclaimableBytes = 0;
   for (const entries of entriesByIdentity.values()) {
-    if (entries.every((entry) => selectedTrackIds.has(entry.track.id))) {
+    const distinctPaths = new Set(entries.map((entry) => entry.track.absolutePath));
+    if (
+      entries.every((entry) => selectedTrackIds.has(entry.track.id)) &&
+      distinctPaths.size === (entries[0]?.linkCount ?? distinctPaths.size)
+    ) {
       reclaimableBytes += entries[0]?.track.fileSizeBytes ?? 0;
     }
   }
   return reclaimableBytes;
-}
-
-function localizeDedupWarning(raw: string, isEn: boolean): string {
-  if (!isEn) return raw;
-  const stale = raw.match(/^(\d+) indexed track\(s\) changed or missing since the last scan and were skipped\.$/);
-  if (stale) return `Skipped ${stale[1]} indexed track(s) that changed or went missing since the last scan.`;
-  const truncated = raw.match(/^\u626b\u63cf\u8d85\u8fc7\u5355\u76ee\u5f55\u4e0a\u9650 (\d+) \u9996\u66f2\u76ee\uff0c\u5df2\u622a\u65ad\uff1b\u672a\u8bbf\u95ee\u66f2\u76ee\u7d22\u5f15\u5df2\u4fdd\u7559\u3002$/);
-  if (truncated) return `Scan exceeded the per-folder limit of ${truncated[1]} audio files and was truncated; tracks beyond the limit remain indexed.`;
-  const hashSkipped = raw.match(/^(\d+) track\(s\) changed or could not be read while calculating duplicate hashes\.$/);
-  if (hashSkipped) return `Skipped ${hashSkipped[1]} track(s) that changed or could not be read while calculating duplicate hashes.`;
-  return localizeAuditMessage(raw, isEn);
 }
 
 export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupViewProps) {
@@ -184,17 +184,7 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
 
   const changeKeeper = (group: LocalFolderDedupGroupDto, keeperTrackId: string) => {
     setSelections((current) => {
-      const existing = current[group.id] ?? {
-        keeperTrackId: group.keeperTrackId,
-        selectedTrackIds: group.tracks
-          .filter((entry) => entry.defaultSelectedForQuarantine)
-          .map((entry) => entry.track.id),
-      };
-      const selectedTrackIds = existing.selectedTrackIds.filter((id) => {
-        if (id === keeperTrackId) return false;
-        const entry = group.tracks.find((candidate) => candidate.track.id === id);
-        return entry !== undefined && !isHardlinkToKeeper(group, entry, keeperTrackId);
-      });
+      const selectedTrackIds = defaultSelectedTrackIds(group, keeperTrackId);
       return {
         ...current,
         [group.id]: { keeperTrackId, selectedTrackIds },
@@ -333,7 +323,7 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
             <AlertBanner
               tone="warning"
               title={t('localFolders.dedup.warningsTitle')}
-              description={result.warnings.map((warning) => localizeDedupWarning(warning, isEn)).join(' ')}
+              description={result.warnings.map((warning) => localizeAlertMessage(warning, isEn)).join(' ')}
             />
           )}
 
@@ -410,6 +400,7 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
                     .map((entry) => entry.track.id),
                 };
                 const keeperEntry = getKeeperEntry(group, selection.keeperTrackId);
+                const selectedTrackIds = new Set(selection.selectedTrackIds);
                 const groupReclaimable = getGroupReclaimableBytes(group, selection);
                 const bucketKey = group.versionBucket
                   ? VERSION_BUCKET_KEYS[group.versionBucket]
@@ -442,8 +433,12 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
                       {group.tracks.map((entry) => {
                         const track = entry.track;
                         const isKeeper = selection.keeperTrackId === track.id;
-                        const isHardlink = isHardlinkToKeeper(group, entry, selection.keeperTrackId);
-                        const isSelected = selection.selectedTrackIds.includes(track.id) && !isKeeper && !isHardlink;
+                        const isHardlink = entry.track.id !== selection.keeperTrackId && (
+                          keeperEntry?.inodeKey && entry.inodeKey
+                            ? keeperEntry.inodeKey === entry.inodeKey
+                            : selection.keeperTrackId === group.keeperTrackId && entry.isHardlink
+                        );
+                        const isSelected = selectedTrackIds.has(track.id) && !isKeeper && !isHardlink;
                         return (
                           <div key={track.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3">
                             <label className="flex min-w-0 flex-1 items-start gap-2 cursor-pointer">
