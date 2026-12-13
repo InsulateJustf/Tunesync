@@ -495,9 +495,9 @@ export function LocalFolderOrganizeView({
                   {preview.items.map((item) => (
                     <tr key={item.trackId}>
                       <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">
-                        <span className="text-slate-400 dark:text-zinc-500">{item.folderName}: </span>{formatPreviewPath(item.sourcePath)}
+                        <span className="text-slate-400 dark:text-zinc-500">{item.folderName}: </span>{item.sourcePath}
                       </td>
-                      <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">{formatPreviewPath(item.targetPath)}</td>
+                      <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</td>
                       <td className="px-3 py-2">
                         <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
                       </td>

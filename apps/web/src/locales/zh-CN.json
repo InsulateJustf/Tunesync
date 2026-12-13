@@ -1577,7 +1577,7 @@
   "localFolders.organize.targetRegistered": "目标目录已注册",
   "localFolders.organize.targetRootLabel": "目标根目录路径",
   "localFolders.organize.targetRootPlaceholder": "主机或容器内的绝对路径",
-  "localFolders.organize.templateHelp": "使用变量构造路径，例如 <AlbumArtist>/<Album>/<Track> - <Title>。缺失的可选值会清理多余分隔符，并净化各路径段。
+  "localFolders.organize.templateHelp": "使用变量构造路径，例如 <AlbumArtist>/<Album>/<Track> - <Title>。缺失的可选值会清理多余分隔符，并净化各路径段。",
   "localFolders.organize.templateLabel": "路径模板",
   "localFolders.organize.variablesLabel": "插入模板变量",
   "localFolders.scannedMsg": "扫描完成：共 {{total}} 首（新增/更新 {{updated}}、跳过未变更 {{skipped}}、耗时 {{ms}}ms）",
