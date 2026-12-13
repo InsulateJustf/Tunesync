@@ -1,0 +1,280 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  LocalFileOperationMutationDto,
+  LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizePreviewInput,
+  LocalFolderOrganizePreviewItemDto,
+  LocalFolderOrganizePreviewResultDto,
+  LocalMusicTrackDto,
+} from '@tunesync/shared';
+import { LocalFolderError, type LocalMusicFolderService } from './local-folder.js';
+import type { LocalFileOpsService } from './local-file-ops.js';
+
+const TEMPLATE_VARIABLES: Record<string, true> = {
+  AlbumArtist: true,
+  Artist: true,
+  Album: true,
+  Year: true,
+  Disc: true,
+  Track: true,
+  Title: true,
+  Format: true,
+};
+
+function pathKey(value: string): string {
+  return path.resolve(value).normalize('NFC').toLowerCase();
+}
+
+function isWithin(rootPath: string, candidatePath: string): boolean {
+  const relative = path.relative(path.resolve(rootPath), path.resolve(candidatePath));
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+function truncateSegment(value: string, maxLength = 180): string {
+  return Array.from(value).slice(0, maxLength).join('');
+}
+
+function cleanSegment(value: string): string {
+  return truncateSegment(value
+    .replace(/[\u0000-\u001f<>:"\/\\|?*]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s._-]+|[\s._-]+$/g, '')
+    .replace(/[. ]+$/g, ''));
+}
+
+function renderTemplate(template: string, track: LocalMusicTrackDto, extension: string): string {
+  const values: Record<string, string> = {
+    AlbumArtist: track.albumArtist ?? '',
+    Artist: track.artists[0] ?? '',
+    Album: track.album ?? '',
+    Year: track.year ?? '',
+    Disc: track.discNumber === null ? '' : String(track.discNumber).padStart(2, '0'),
+    Track: track.trackNumber === null ? '' : String(track.trackNumber).padStart(2, '0'),
+    Title: track.title,
+    Format: track.format.toLowerCase(),
+  };
+  for (const match of template.matchAll(/<([^<>]+)>/g)) {
+    if (!TEMPLATE_VARIABLES[match[1]!]) {
+      throw new LocalFolderError(`Unsupported template variable: <${match[1]}>`, 400);
+    }
+  }
+  const segments = template.split(/[\\/]+/).flatMap((segment) => {
+    const substituted = segment.replace(/<([^<>]+)>/g, (_placeholder, key: string) => values[key] ?? '');
+    const cleaned = cleanSegment(substituted);
+    return cleaned ? [cleaned] : [];
+  });
+  if (segments.length === 0) segments.push('');
+  const extensionLength = Array.from(extension).length;
+  segments[segments.length - 1] = `${truncateSegment(segments[segments.length - 1]!, Math.max(0, 180 - extensionLength))}${extension}`;
+  return segments.join(path.sep);
+}
+
+function findExistingCaseInsensitive(candidatePath: string, directoryEntries: Map<string, string[]>): string | null {
+  const resolved = path.resolve(candidatePath);
+  const parsed = path.parse(resolved);
+  const components = resolved.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  let current = parsed.root;
+  for (const component of components) {
+    let names = directoryEntries.get(current);
+    try {
+      names ??= fs.readdirSync(current);
+      directoryEntries.set(current, names);
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw new LocalFolderError(`Cannot inspect target directory: ${current}`, 400);
+    }
+    const match = names.find((name) => name === component) ?? names.find(
+      (name) => name.normalize('NFC').toLowerCase() === component.normalize('NFC').toLowerCase(),
+    );
+    if (!match) return null;
+    current = path.join(current, match);
+  }
+  return current;
+}
+
+function withSuffix(filePath: string, suffix: number): string {
+  const parsed = path.parse(filePath);
+  return path.join(parsed.dir, `${parsed.name} (${suffix})${parsed.ext}`);
+}
+
+type Candidate = {
+  track: LocalMusicTrackDto;
+  folderName: string;
+  sourceKey: string;
+  targetPath: string;
+  item: LocalFolderOrganizePreviewItemDto;
+};
+
+export class LocalFolderOrganizeService {
+  constructor(
+    private readonly localFolders: LocalMusicFolderService,
+    private readonly fileOps: LocalFileOpsService,
+  ) {}
+
+  async preview(input: LocalFolderOrganizePreviewInput): Promise<LocalFolderOrganizePreviewResultDto> {
+    const folders = this.localFolders.listFolders();
+    const folderById = new Map(folders.map((folder) => [folder.id, folder]));
+    const tracks = this.localFolders.listTracksForFolders(input.folderIds);
+    const selectedTracks = input.trackIds
+      ? tracks.filter((track) => input.trackIds!.includes(track.id))
+      : tracks;
+    if (input.trackIds && selectedTracks.length !== input.trackIds.length) {
+      throw new LocalFolderError('A selected track is not in the requested Local Music Folders', 400);
+    }
+
+    const targetRootPath = input.locationMode === 'CONSOLIDATE'
+      ? path.resolve(input.targetRootPath!)
+      : null;
+    if (targetRootPath) this.localFolders.assertPathDoesNotOverlapQuarantine(targetRootPath);
+
+    const candidates: Candidate[] = selectedTracks.map((track): Candidate => {
+      const folder = folderById.get(track.folderId);
+      if (!folder) throw new LocalFolderError('A selected track no longer belongs to a Local Music Folder', 409);
+      const sourcePath = path.resolve(track.absolutePath);
+      const allowedRoot = targetRootPath ?? path.resolve(folder.folderPath);
+      const extension = path.extname(track.fileName);
+      const relativeTarget = renderTemplate(input.template, track, extension);
+      const targetPath = path.resolve(allowedRoot, relativeTarget);
+      if (!isWithin(allowedRoot, targetPath)) {
+        throw new LocalFolderError('The rendered target path escaped its allowed root', 400);
+      }
+      return {
+        track,
+        folderName: folder.name,
+        sourceKey: pathKey(sourcePath),
+        targetPath,
+        item: {
+          trackId: track.id,
+          folderId: track.folderId,
+          folderName: folder.name,
+          sourcePath,
+          targetPath,
+          status: 'READY',
+          expectedFileSizeBytes: track.fileSizeBytes,
+          expectedModifiedAtMs: track.modifiedAtMs,
+          reason: null,
+        },
+      };
+    }).sort((left, right) => left.item.sourcePath.localeCompare(right.item.sourcePath));
+
+    const directoryEntries = new Map<string, string[]>();
+    const sourceOwner = new Map<string, Candidate>();
+    for (const candidate of candidates) {
+      if (!sourceOwner.has(candidate.sourceKey)) sourceOwner.set(candidate.sourceKey, candidate);
+      else {
+        candidate.item.status = 'CONFLICT';
+        candidate.item.reason = 'The same physical source path was selected more than once.';
+      }
+    }
+
+    for (const candidate of candidates) {
+      if (input.skipMissingCoreTags && !candidate.track.hasEmbeddedTags) {
+        candidate.item.status = 'SKIPPED_MISSING_TAGS';
+        candidate.item.reason = 'The track has no embedded Core Tags.';
+      } else if (path.resolve(candidate.item.sourcePath) === path.resolve(candidate.targetPath)) {
+        candidate.item.status = 'UNCHANGED';
+        candidate.item.reason = 'The source path already matches the template.';
+      }
+    }
+
+    const scheduledSources = new Map<string, Candidate>();
+    for (const candidate of candidates) {
+      if (candidate.item.status === 'READY') scheduledSources.set(candidate.sourceKey, candidate);
+    }
+    const targetOwners = new Set<string>();
+    const assignCollisionStatus = (candidate: Candidate, initialTarget: string): void => {
+      let targetPath = initialTarget;
+      let existing = findExistingCaseInsensitive(targetPath, directoryEntries);
+      const existingKey = existing ? pathKey(existing) : null;
+      const movableOwner = existingKey ? scheduledSources.get(existingKey) : undefined;
+      const selfCaseRename = existingKey === candidate.sourceKey;
+      const duplicateTarget = targetOwners.has(pathKey(targetPath));
+      if (!duplicateTarget && (!existing || selfCaseRename || (movableOwner && movableOwner.item.status === 'READY'))) {
+        candidate.item.targetPath = targetPath;
+        targetOwners.add(pathKey(targetPath));
+        return;
+      }
+      if (input.conflictPolicy === 'APPEND_SUFFIX') {
+        for (let suffix = 2; suffix <= 9999; suffix += 1) {
+          const suffixed = withSuffix(initialTarget, suffix);
+          const suffixedKey = pathKey(suffixed);
+          if (targetOwners.has(suffixedKey) || findExistingCaseInsensitive(suffixed, directoryEntries)) continue;
+          targetPath = suffixed;
+          candidate.item.targetPath = targetPath;
+          candidate.item.status = 'READY';
+          candidate.item.reason = null;
+          targetOwners.add(suffixedKey);
+          return;
+        }
+      }
+      candidate.item.status = 'CONFLICT';
+      candidate.item.reason = 'The target path already exists.';
+    };
+
+    for (const candidate of candidates) {
+      if (candidate.item.status !== 'READY') continue;
+      assignCollisionStatus(candidate, candidate.targetPath);
+    }
+
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const candidate of candidates) {
+        if (candidate.item.status !== 'READY') continue;
+        const existing = findExistingCaseInsensitive(candidate.item.targetPath, directoryEntries);
+        if (!existing || pathKey(existing) === candidate.sourceKey) continue;
+        const owner = scheduledSources.get(pathKey(existing));
+        if (owner && owner.item.status !== 'READY') {
+          const previousTarget = candidate.item.targetPath;
+          targetOwners.delete(pathKey(previousTarget));
+          if (input.conflictPolicy === 'APPEND_SUFFIX') {
+            candidate.item.status = 'READY';
+            assignCollisionStatus(candidate, previousTarget);
+          } else {
+            candidate.item.status = 'CONFLICT';
+            candidate.item.reason = 'The target path belongs to a track that will not move.';
+          }
+          changed = candidate.item.status === 'CONFLICT';
+        }
+      }
+    }
+
+    const result: LocalFolderOrganizePreviewResultDto = {
+      locationMode: input.locationMode,
+      transferMode: 'MOVE',
+      template: input.template,
+      targetRootPath,
+      targetFolderRegistered: targetRootPath !== null && folders.some((folder) => pathKey(folder.folderPath) === pathKey(targetRootPath)),
+      items: candidates.map((candidate) => candidate.item),
+      warnings: [],
+    };
+    return result;
+  }
+
+  async execute(input: LocalFolderOrganizeExecuteInput): Promise<LocalFileOperationMutationDto> {
+    const preview = await this.preview(input);
+    const previewByTrack = new Map(preview.items.map((item) => [item.trackId, item]));
+    const foldersById = new Map(this.localFolders.listFolders().map((folder) => [folder.id, folder]));
+    for (const item of input.items) {
+      const planned = previewByTrack.get(item.trackId);
+      if (!planned) throw new LocalFolderError('A selected track is not in the organize preview', 400);
+      const folder = foldersById.get(planned.folderId);
+      if (!folder) throw new LocalFolderError('A selected track no longer belongs to a Local Music Folder', 409);
+      const allowedRoot = preview.targetRootPath ?? folder.folderPath;
+      const requestedTarget = path.resolve(item.targetPath);
+      if (requestedTarget === path.resolve(allowedRoot) || !isWithin(allowedRoot, requestedTarget)) {
+        throw new LocalFolderError('The requested target path is outside its allowed root', 400);
+      }
+      if (
+        planned.status !== 'READY' || planned.targetPath !== item.targetPath ||
+        planned.expectedFileSizeBytes !== item.expectedFileSizeBytes ||
+        planned.expectedModifiedAtMs !== item.expectedModifiedAtMs
+      ) {
+        throw new LocalFolderError('The organize preview is stale or the requested target does not match its template.', 409);
+      }
+    }
+    return this.fileOps.organizeTracks(input);
+  }
+}

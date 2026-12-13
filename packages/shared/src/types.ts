@@ -1446,7 +1446,13 @@ export interface LocalFileOperationBatchDto {
   transferMode: LocalFileOperationTransferMode;
   status: LocalFileOperationBatchStatus;
   targetRootPath: string | null;
-  options: { includeSidecars?: boolean; cleanupEmptyDirs?: boolean };
+  options: {
+    includeSidecars?: boolean;
+    cleanupEmptyDirs?: boolean;
+    locationMode?: LocalFolderOrganizeLocationMode;
+    template?: string;
+    registerTargetFolderIfMissing?: boolean;
+  };
   warnings: string[];
   totalItems: number;
   movedCount: number;
@@ -1498,6 +1504,34 @@ export interface LocalFileOperationMutationDto {
   batch: LocalFileOperationBatchDto;
   items: LocalFileOperationItemDto[];
 }
+
+export type LocalFolderOrganizeLocationMode = 'IN_PLACE' | 'CONSOLIDATE';
+export type LocalFolderOrganizeConflictPolicy = 'SKIP' | 'APPEND_SUFFIX';
+export type LocalFolderOrganizePreviewStatus = 'READY' | 'CONFLICT' | 'SKIPPED_MISSING_TAGS' | 'UNCHANGED';
+
+export interface LocalFolderOrganizePreviewItemDto {
+  trackId: string;
+  folderId: string;
+  folderName: string;
+  sourcePath: string;
+  targetPath: string;
+  status: LocalFolderOrganizePreviewStatus;
+  expectedFileSizeBytes: number;
+  expectedModifiedAtMs: number;
+  reason: string | null;
+}
+
+export interface LocalFolderOrganizePreviewResultDto {
+  locationMode: LocalFolderOrganizeLocationMode;
+  transferMode: 'MOVE';
+  template: string;
+  targetRootPath: string | null;
+  targetFolderRegistered: boolean;
+  items: LocalFolderOrganizePreviewItemDto[];
+  warnings: string[];
+}
+
+
 
 export interface MatchPlaylistToLocalFolderResultDto {
   folderId: string;
