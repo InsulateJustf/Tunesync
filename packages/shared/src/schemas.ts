@@ -1688,6 +1688,16 @@ export const ReorderLocalMusicFoldersSchema = z.object({
 });
 export type ReorderLocalMusicFoldersInput = z.infer<typeof ReorderLocalMusicFoldersSchema>;
 
+export const LocalFolderDedupScanSchema = z.object({
+  folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
+    (folderIds) => new Set(folderIds).size === folderIds.length,
+    '目录不能重复',
+  ),
+  keepStrategy: z.enum(['QUALITY_FIRST', 'FOLDER_PRIORITY']).default('QUALITY_FIRST'),
+  refreshBeforeScan: z.boolean().default(false),
+});
+export type LocalFolderDedupScanInput = z.infer<typeof LocalFolderDedupScanSchema>;
+
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   losslessOnly: QueryBoolSchema,

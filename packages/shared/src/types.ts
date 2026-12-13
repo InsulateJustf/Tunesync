@@ -1395,6 +1395,44 @@ export interface LocalFolderMatchItemDto {
   };
 }
 
+export type LocalFolderDedupKeepStrategy = 'QUALITY_FIRST' | 'FOLDER_PRIORITY';
+export type LocalFolderDedupScope = 'CROSS_FOLDER' | 'INTRA_FOLDER';
+export type LocalFolderDedupVersionBucket = 'MAIN' | 'LIVE' | 'REMIX' | 'INSTRUMENTAL' | 'ACOUSTIC';
+
+export interface LocalFolderDedupTrackDto {
+  track: LocalMusicTrackDto;
+  inodeKey: string | null;
+  isHardlink: boolean;
+  defaultSelectedForQuarantine: boolean;
+}
+
+export interface LocalFolderDedupGroupDto {
+  id: string;
+  scope: LocalFolderDedupScope;
+  versionBucket: LocalFolderDedupVersionBucket | null;
+  tracks: LocalFolderDedupTrackDto[];
+  keeperTrackId: string;
+  keeperTrack: LocalMusicTrackDto;
+  exactReclaimableBytes: number;
+}
+
+export interface LocalFolderDedupFolderScanDto {
+  folderId: string;
+  folderName: string;
+  truncated: boolean;
+  maxScanFiles: number | null;
+}
+
+export interface LocalFolderDedupScanResultDto {
+  keepStrategy: LocalFolderDedupKeepStrategy;
+  folders: LocalFolderDedupFolderScanDto[];
+  truncated: boolean;
+  warnings: string[];
+  exactGroups: LocalFolderDedupGroupDto[];
+  fuzzyGroups: LocalFolderDedupGroupDto[];
+  exactReclaimableBytes: number;
+}
+
 export interface MatchPlaylistToLocalFolderResultDto {
   folderId: string;
   folderName: string;
