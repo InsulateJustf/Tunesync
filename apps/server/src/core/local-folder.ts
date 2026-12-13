@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { asc, desc, eq } from 'drizzle-orm';
+import { asc, desc, eq, inArray } from 'drizzle-orm';
 import type {
   CanonicalTrack,
   CreateLocalMusicFolderInput,
@@ -273,6 +273,29 @@ export class LocalMusicFolderService {
       .orderBy(asc(localMusicFolders.priorityOrder), asc(localMusicFolders.createdAt), asc(localMusicFolders.id))
       .all();
     return rows.map((r) => this.toFolderDto(r));
+  }
+
+  listTracksForFolders(folderIds: string[]): LocalMusicTrackDto[] {
+    const folderPaths = new Map(
+      this.ctx.db
+        .select({ id: localMusicFolders.id, folderPath: localMusicFolders.folderPath })
+        .from(localMusicFolders)
+        .all()
+        .filter((folder) => folderIds.includes(folder.id))
+        .map((folder) => [folder.id, folder.folderPath]),
+    );
+    if (folderPaths.size !== new Set(folderIds).size) {
+      throw new LocalFolderError('所选本地音乐目录不存在', 404);
+    }
+    const rows = this.ctx.db
+      .select()
+      .from(localMusicTracks)
+      .where(inArray(localMusicTracks.folderId, folderIds))
+      .all();
+    return rows.flatMap((row) => {
+      const folderPath = folderPaths.get(row.folderId);
+      return folderPath ? [this.toTrackDto(row, folderPath)] : [];
+    });
   }
 
   async addFolder(
