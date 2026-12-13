@@ -181,7 +181,8 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
   };
 
   const handlePurge = async () => {
-    if (!pendingPurge || selectedBatchIdRef.current !== pendingPurge.batchId) return;
+    const batch = batches.find((entry) => entry.id === pendingPurge?.batchId);
+    if (!pendingPurge || batch?.kind !== 'DEDUP_QUARANTINE' || selectedBatchIdRef.current !== pendingPurge.batchId) return;
     const target = pendingPurge;
     const generation = requestGeneration.current;
     setBusy(true);
@@ -201,7 +202,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
 
   const selectedBatch = batches.find((batch) => batch.id === selectedBatchId) ?? null;
   const visibleDetail = detail?.batch.id === selectedBatchId ? detail : null;
-  const activePendingPurge = pendingPurge && visibleDetail?.batch.id === pendingPurge.batchId &&
+  const activePendingPurge = pendingPurge && selectedBatch?.kind === 'DEDUP_QUARANTINE' && visibleDetail?.batch.id === pendingPurge.batchId &&
     (pendingPurge.itemId
       ? visibleDetail.items.some((item) => item.id === pendingPurge.itemId && canPurge(item))
       : visibleDetail.items.some(canPurge))
@@ -283,15 +284,21 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="break-all text-sm font-semibold text-slate-900 dark:text-zinc-100">{visibleDetail.batch.id}</h3>
-                  <p className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-zinc-400">{visibleDetail.batch.targetRootPath}</p>
+                  {visibleDetail.batch.targetRootPath && <p className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-zinc-400">{visibleDetail.batch.targetRootPath}</p>}
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
-                    {t('localFolders.history.batchDetails', {
-                      kind: t(BATCH_KIND_KEYS[visibleDetail.batch.kind]),
-                      mode: t(TRANSFER_MODE_KEYS[visibleDetail.batch.transferMode]),
-                      total: visibleDetail.batch.totalItems,
-                      restored: visibleDetail.batch.restoredCount,
-                      purged: visibleDetail.batch.purgedCount,
-                    })}
+                    {visibleDetail.batch.kind === 'ORGANIZE_RENAME'
+                      ? t('localFolders.history.organizeBatchDetails', {
+                        mode: t(TRANSFER_MODE_KEYS[visibleDetail.batch.transferMode]),
+                        total: visibleDetail.batch.totalItems,
+                        restored: visibleDetail.batch.restoredCount,
+                      })
+                      : t('localFolders.history.batchDetails', {
+                        kind: t(BATCH_KIND_KEYS[visibleDetail.batch.kind]),
+                        mode: t(TRANSFER_MODE_KEYS[visibleDetail.batch.transferMode]),
+                        total: visibleDetail.batch.totalItems,
+                        restored: visibleDetail.batch.restoredCount,
+                        purged: visibleDetail.batch.purgedCount,
+                      })}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
