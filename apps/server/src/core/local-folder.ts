@@ -400,6 +400,19 @@ export class LocalMusicFolderService {
     return { quarantineDir: this.readQuarantineDir() };
   }
 
+  assertPathDoesNotOverlapQuarantine(candidatePath: string): void {
+    const quarantinePath = this.readQuarantineDir();
+    if (
+      quarantinePath &&
+      pathsOverlap(
+        resolvePathWithMissingDescendants(candidatePath),
+        resolvePathWithMissingDescendants(quarantinePath),
+      )
+    ) {
+      throw new LocalFolderError('Target root must not overlap the Quarantine directory', 400);
+    }
+  }
+
   getQuarantineDirectoryForOperation(): string {
     const configuredPath = this.readQuarantineDir();
     if (!configuredPath) throw new LocalFolderError('请先配置隔离目录', 400);
