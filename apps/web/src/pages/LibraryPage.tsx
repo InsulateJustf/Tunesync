@@ -320,7 +320,9 @@ export function LibraryPage({
 }) {
   const { t, isEn } = useI18n();
 
-  const [section, setSection] = useState<LibrarySection>('browse');
+  const [section, setSection] = useState<LibrarySection>(() =>
+    new URLSearchParams(window.location.search).get('section') === 'audit' ? 'audit' : 'browse',
+  );
   const [viewMode, setViewMode] = useState<ViewMode>(readStoredViewMode);
   const [filtersMeta, setFiltersMeta] = useState<LibraryFiltersDto | null>(null);
 
@@ -1554,7 +1556,13 @@ export function LibraryPage({
 
       <PageTabs<LibrarySection>
         value={section}
-        onChange={setSection}
+        onChange={(nextSection) => {
+          setSection(nextSection);
+          const url = new URL(window.location.href);
+          if (nextSection === 'audit') url.searchParams.set('section', 'audit');
+          else url.searchParams.delete('section');
+          window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+        }}
         ariaLabel={t('common.myLibrary')}
         options={[
           { value: 'browse', label: t('library.audit.tabBrowse'), icon: Music2 },
