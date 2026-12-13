@@ -3,6 +3,8 @@ import {
   CreateLocalMusicFolderSchema,
   LocalFolderDedupScanSchema,
   LocalFolderDedupQuarantineSchema,
+  LocalFolderOrganizePreviewSchema,
+  LocalFolderOrganizeExecuteSchema,
   LocalFileOperationItemSelectionSchema,
   LocalFileOperationListQuerySchema,
   LocalFileOperationPurgeSchema,
@@ -17,6 +19,7 @@ import {
 } from '../core/local-folder.js';
 import type { LocalFolderDedupService } from '../core/local-folder-dedup.js';
 import type { LocalFileOpsService } from '../core/local-file-ops.js';
+import type { LocalFolderOrganizeService } from '../core/local-folder-organize.js';
 import { runMaybeAsync } from '../core/async-jobs.js';
 
 export function registerLocalFolderRoutes(
@@ -24,6 +27,7 @@ export function registerLocalFolderRoutes(
   localFolderService: LocalMusicFolderService,
   localFolderDedupService: LocalFolderDedupService,
   localFileOpsService: LocalFileOpsService,
+  localFolderOrganizeService: LocalFolderOrganizeService,
 ): void {
   app.get('/api/local-folders/settings', async (_req, reply) => {
     try {
@@ -83,6 +87,28 @@ export function registerLocalFolderRoutes(
     }
     return runMaybeAsync(req, reply, 'local-folder-dedup-quarantine', () =>
       localFileOpsService.quarantineDuplicates(parsed.data), {
+      getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+    });
+  });
+
+  app.post('/api/local-folders/organize/preview', async (req, reply) => {
+    const parsed = LocalFolderOrganizePreviewSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Organize preview request is invalid', details: parsed.error.flatten() });
+    }
+    return runMaybeAsync(req, reply, 'local-folder-organize-preview', () =>
+      localFolderOrganizeService.preview(parsed.data), {
+      getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+    });
+  });
+
+  app.post('/api/local-folders/organize/execute', async (req, reply) => {
+    const parsed = LocalFolderOrganizeExecuteSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Organize execution request is invalid', details: parsed.error.flatten() });
+    }
+    return runMaybeAsync(req, reply, 'local-folder-organize-execute', () =>
+      localFolderOrganizeService.execute(parsed.data), {
       getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
     });
   });

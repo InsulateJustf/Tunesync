@@ -1136,6 +1136,42 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   'YouTube Music 新建歌单失败：未返回歌单 ID，请检查 Cookie 是否有效': 'Failed to create YouTube Music playlist: no ID returned; check your cookie',
 };
 
+const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
+  'The track has no embedded Core Tags.': '曲目缺少内嵌核心标签。',
+  'The source path already matches the template.': '源路径已符合模板，无需变更。',
+  'The target path already exists.': '目标路径已存在。',
+  'The target path belongs to a track that will not move.': '目标路径被本批次不会移走的曲目占用。',
+  'The same physical source path was selected more than once.': '同一实际源路径被重复选择。',
+  'Organize preview request is invalid': '整理预览请求无效',
+  'Organize execution request is invalid': '整理执行请求无效',
+  'Target root must not overlap the Quarantine directory': '目标根目录不能与隔离目录重叠',
+  'A selected track is not in the requested Local Music Folders': '所选曲目不在指定的本地音乐目录中',
+  'A selected track is not in the organize preview': '所选曲目不在本次整理预览中',
+  'A selected track is outside the requested Local Music Folders': '所选曲目超出指定的本地音乐目录',
+  'A selected track is no longer indexed': '所选曲目已不在索引中',
+  'A selected track no longer belongs to a Local Music Folder': '所选曲目已不属于任何本地音乐目录',
+  'The rendered target path escaped its allowed root': '模板生成的目标路径超出允许的根目录',
+  'The requested target path is outside its allowed root': '请求的目标路径超出允许的根目录',
+  'The organize preview is stale; preview the selected tracks again': '整理预览已失效，请重新预览所选曲目',
+  'The organize preview is stale or the requested target does not match its template.': '整理预览已失效，或请求的目标路径与模板不符。',
+  'Multiple organize items target the same path': '多首待整理曲目的目标路径相同',
+  'A physical source file was selected more than once': '同一实际源文件被重复选择',
+  'The source Local Music Folder no longer exists': '源本地音乐目录已不存在',
+  'The original Local Music Folder no longer exists': '原本地音乐目录已不存在',
+  'Unable to resolve the organize move dependency cycle': '无法规划整理移动中的循环依赖',
+  'The staged track could not be placed; its owned stage file has been preserved for Restore.': '暂存曲目无法移至目标路径，已保留暂存文件以便恢复。',
+  'The target path became occupied; the existing file was not overwritten.': '目标路径已被占用，未覆盖现有文件。',
+  'The source track changed or disappeared after preview; it was not moved.': '预览后源曲目已变化或消失，未执行移动。',
+  'The source changed during a cross-device move; both source and target were retained.': '跨挂载点移动期间源文件发生变化，已保留源文件和目标文件。',
+  'The target changed during a cross-device move; both paths were retained.': '跨挂载点移动期间目标文件发生变化，已保留两边文件。',
+  'The original path is occupied; the owned staged track was preserved for a later Restore.': '原路径已被占用，已保留暂存曲目以便稍后恢复。',
+  'The original path has a newer file; the organized track was left in place.': '原路径已有新文件，已保留整理后的曲目，未覆盖原路径。',
+  'The organized track is missing or changed; it was not restored.': '整理后的曲目已缺失或发生变化，未执行恢复。',
+  'Startup reconciliation preserved an owned stage file for Restore because its target identity did not match.': '启动对账发现目标文件身份不符，已保留暂存文件以便恢复。',
+  'Startup reconciliation preserved an owned stage file for Restore; the planned target is not complete.': '启动对账发现计划目标尚未完成，已保留暂存文件以便恢复。',
+  'Startup reconciliation found both the original file and its published target; neither was removed.': '启动对账发现原文件与已落位目标同时存在，未删除任一文件。',
+};
+
 /**
  * Central localizer for backend API responses, errors, toasts, and inline AlertBanners.
  * Covers exact backend messages, parameterized templates, and delegates to domain localizers.
@@ -1155,7 +1191,40 @@ export function localizeAlertMessage(
   if (hashDedupWarning) return isEn
     ? `Skipped ${hashDedupWarning[1]} track(s) that changed or could not be read while calculating duplicate hashes.`
     : `计算重复曲目哈希时有 ${hashDedupWarning[1]} 首曲目已更改或无法读取，已跳过。`;
-  if (!isEn) return raw;
+  if (!isEn) {
+    const exact = EXACT_ALERT_TRANSLATIONS_ZH[trimmed];
+    if (exact) return exact;
+    let text = raw;
+    if (trimmed.includes('; ')) {
+      for (const english in EXACT_ALERT_TRANSLATIONS_ZH) {
+        text = text.replaceAll(english, EXACT_ALERT_TRANSLATIONS_ZH[english]!);
+      }
+    }
+    text = text.replace(
+      /Sidecar transfer did not complete [(]([^)]+)[)]: ([^]*?)(?=; Sidecar transfer (?:did not complete [(]|failed:)|$)|Sidecar transfer failed: ([^]*?) [(]([A-Z0-9_-]+)[)][.](?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
+      (_match, transferCode: string | undefined, transferPath: string | undefined, failurePath: string | undefined, failureCode: string | undefined) =>
+        transferCode !== undefined
+          ? `伴随文件移动未完成（${transferCode}）：${transferPath}`
+          : `伴随文件移动失败：${failurePath}（${failureCode}）。`,
+    );
+    return text
+      .replace(/Unsupported template variable: <([^>]+)>/g, '不支持的模板变量：<$1>')
+      .replace(/Cannot inspect target directory: (.+)/g, '无法检查目标目录：$1')
+      .replace(/Unable to stage (.+) safely during Restore \(([^)]+)\)\./g, '恢复时无法安全暂存 $1（$2）。')
+      .replace(/Unable to stage (.+) safely \(([^)]+)\)\./g, '无法安全暂存 $1（$2）。')
+      .replace(/The track move failed \(([^)]+)\)\./g, '曲目移动失败（$1）。')
+      .replace(/The original Sidecar path is occupied; the file was left in place: (.+)/g, '伴随文件原路径已被占用，未移动文件：$1')
+      .replace(/The Sidecar could not be restored: (.+)/g, '无法恢复伴随文件：$1')
+      .replace(/Startup reconciliation preserved a staged Sidecar for Restore: (.+)/g, '启动对账已保留暂存伴随文件以便恢复：$1')
+      .replace(/Cannot create the target root: (.+)/g, (_match, detail: string) =>
+        `无法创建目标根目录：${localizeAlertMessage(detail, false)}`)
+      .replace(/Target Local Music Folder registration failed: (.+)/g, (_match, detail: string) =>
+        `目标本地音乐目录注册失败：${localizeAlertMessage(detail, false)}`)
+      .replace(/Index refresh after organize failed: (.+)/g, (_match, detail: string) =>
+        `整理后索引刷新失败：${localizeAlertMessage(detail, false)}`)
+      .replace(/Index refresh after Restore failed: (.+)/g, (_match, detail: string) =>
+        `恢复后索引刷新失败：${localizeAlertMessage(detail, false)}`);
+  }
 
   const exact = EXACT_ALERT_TRANSLATIONS[trimmed];
   if (exact) return exact;

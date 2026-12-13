@@ -1722,6 +1722,58 @@ export const LocalFolderDedupQuarantineSchema = z.object({
 });
 export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQuarantineSchema>;
 
+const LocalFolderOrganizeBaseSchema = z.object({
+  folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
+    (folderIds) => new Set(folderIds).size === folderIds.length,
+    'Local Music Folders must be unique',
+  ),
+  trackIds: z.array(z.string().trim().min(1)).min(1).max(100_000).refine(
+    (trackIds) => new Set(trackIds).size === trackIds.length,
+    'Tracks must be unique',
+  ).optional(),
+  locationMode: z.enum(['IN_PLACE', 'CONSOLIDATE']).default('IN_PLACE'),
+  transferMode: z.literal('MOVE').default('MOVE'),
+  targetRootPath: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')).optional(),
+  template: z.string().trim().min(1).max(2000).default('<AlbumArtist>/<Album>/<Track> - <Title>'),
+  conflictPolicy: z.enum(['SKIP', 'APPEND_SUFFIX']).default('SKIP'),
+  skipMissingCoreTags: z.boolean().default(true),
+});
+
+function refineOrganizeLocation(
+  input: z.infer<typeof LocalFolderOrganizeBaseSchema>,
+  ctx: z.RefinementCtx,
+): void {
+  if (input.locationMode === 'CONSOLIDATE' && !input.targetRootPath) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['targetRootPath'],
+      message: 'targetRootPath is required for CONSOLIDATE mode',
+    });
+  }
+}
+
+export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeLocation);
+export type LocalFolderOrganizePreviewInput = z.infer<typeof LocalFolderOrganizePreviewSchema>;
+
+export const LocalFolderOrganizeExecuteItemSchema = z.object({
+  trackId: z.string().trim().min(1),
+  targetPath: z.string().trim().min(1).max(4000).refine((value) => !value.includes('\0')),
+  expectedFileSizeBytes: z.number().int().nonnegative(),
+  expectedModifiedAtMs: z.number().finite().nonnegative(),
+});
+export type LocalFolderOrganizeExecuteItemInput = z.infer<typeof LocalFolderOrganizeExecuteItemSchema>;
+
+export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeBaseSchema.extend({
+  items: z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(100_000).refine(
+    (items) => new Set(items.map((item) => item.trackId)).size === items.length,
+    'Tracks must be unique',
+  ),
+  includeSidecars: z.boolean().default(true),
+  cleanupEmptyDirs: z.boolean().default(false),
+  registerTargetFolderIfMissing: z.boolean().default(true),
+}).superRefine(refineOrganizeLocation);
+export type LocalFolderOrganizeExecuteInput = z.infer<typeof LocalFolderOrganizeExecuteSchema>;
+
 export const LocalFileOperationItemSelectionSchema = z.object({
   itemIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
     (itemIds) => new Set(itemIds).size === itemIds.length,

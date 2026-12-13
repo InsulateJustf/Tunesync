@@ -15,6 +15,7 @@ import { DeadTrackMonitorService } from './core/dead-track-monitor.js';
 import { LocalMusicFolderService } from './core/local-folder.js';
 import { LocalFolderDedupService } from './core/local-folder-dedup.js';
 import { LocalFileOpsService, type LocalFileSystemAdapter } from './core/local-file-ops.js';
+import { LocalFolderOrganizeService } from './core/local-folder-organize.js';
 import { MCP_TOOL_COUNT } from './core/mcp-server.js';
 import { McpSettingsManager } from './core/mcp-settings.js';
 import { PlaylistPolishService } from './core/playlist-polish.js';
@@ -86,6 +87,7 @@ export interface ServerBundle {
   smartPlaylistService: SmartPlaylistService;
   localFolderService: LocalMusicFolderService;
   localFolderDedupService: LocalFolderDedupService;
+  localFolderOrganizeService: LocalFolderOrganizeService;
   localFileOpsService: LocalFileOpsService;
   dailyDiscoveryService: DailyDiscoveryService;
   aiCuratorService: AiCuratorService;
@@ -120,6 +122,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   const localFolderService = new LocalMusicFolderService(ctx, adapters, syncService);
   const localFolderDedupService = new LocalFolderDedupService(ctx, localFolderService);
   const localFileOpsService = new LocalFileOpsService(ctx, localFolderService, options.fileSystem);
+  const localFolderOrganizeService = new LocalFolderOrganizeService(localFolderService, localFileOpsService);
   await localFileOpsService.reconcileInterruptedBatches();
   const smartPlaylistService = new SmartPlaylistService(
     ctx,
@@ -222,6 +225,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
         (pathname === '/api/local-folders/settings' && req.method === 'PUT') ||
         (pathname === '/api/local-folders/priority' && req.method === 'PUT') ||
         (pathname === '/api/local-folders/dedup/quarantine' && req.method === 'POST') ||
+        (pathname === '/api/local-folders/organize/execute' && req.method === 'POST') ||
         (pathname.startsWith('/api/local-folders/operations/') && req.method === 'POST' &&
           (pathname.endsWith('/restore') || pathname.endsWith('/purge')));
       if (isAdminOnly) {
@@ -253,7 +257,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   registerDeadTrackRoutes(app, deadTrackMonitor, scheduler);
   registerPlaylistPolishRoutes(app, playlistPolishService);
   registerLibraryRoutes(app, ctx, adapters, syncService);
-  registerLocalFolderRoutes(app, localFolderService, localFolderDedupService, localFileOpsService);
+  registerLocalFolderRoutes(app, localFolderService, localFolderDedupService, localFileOpsService, localFolderOrganizeService);
   registerVideoLibraryRoutes(
     app,
     ctx,
@@ -309,6 +313,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
     smartPlaylistService,
     localFolderService,
     localFolderDedupService,
+    localFolderOrganizeService,
     localFileOpsService,
     dailyDiscoveryService,
     aiCuratorService,

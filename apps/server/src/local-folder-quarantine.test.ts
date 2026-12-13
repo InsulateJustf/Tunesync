@@ -896,6 +896,7 @@ describe('local folder quarantine HTTP API', () => {
       const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${moved.json().batch.id}` });
       expect(detail.json().batch.status).toBe('INTERRUPTED');
       expect(detail.json().items[0].status).toBe(scenario === 'replacement' ? 'FAILED' : 'MOVED');
+      if (scenario === 'legacy') expect(detail.json().items[0].restoreAvailable).toBe(true);
       const indexed = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/${fixture.duplicateFolderId}/tracks` });
       expect(indexed.statusCode, indexed.body).toBe(200);
       expect(indexed.json().tracks).toHaveLength(scenario === 'replacement' ? 1 : 0);

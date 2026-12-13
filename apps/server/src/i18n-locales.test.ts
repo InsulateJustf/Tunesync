@@ -265,5 +265,23 @@ describe('Web UI i18n Locale Packs', () => {
       true,
     );
     expect(compoundWarning).not.toMatch(/[\u4e00-\u9fff]/);
+    const compoundSidecarWarning = localizeAlertMessage(
+      'Sidecar transfer did not complete (EXISTS): Song; Live.lrc; Sidecar transfer did not complete (EIO): Song.txt',
+      false,
+    );
+    expect(compoundSidecarWarning).toContain('伴随文件移动未完成（EXISTS）：Song; Live.lrc');
+    expect(compoundSidecarWarning).toContain('伴随文件移动未完成（EIO）：Song.txt');
+    expect(compoundSidecarWarning).not.toContain('Sidecar transfer did not complete');
+    const mixedSidecarWarning = localizeAlertMessage(
+      'Sidecar transfer failed: Song (Live).lrc (EIO).; Sidecar transfer did not complete (EXISTS): Song (Live).txt',
+      false,
+    );
+    expect(mixedSidecarWarning).toBe('伴随文件移动失败：Song (Live).lrc（EIO）。; 伴随文件移动未完成（EXISTS）：Song (Live).txt');
+    expect(mixedSidecarWarning).not.toMatch(/Sidecar transfer (?:failed|did not complete)/);
+    const reverseMixedSidecarWarning = localizeAlertMessage(
+      'Sidecar transfer did not complete (EXISTS): Song; Live.lrc; Sidecar transfer failed: Song (Live).txt (EIO).',
+      false,
+    );
+    expect(reverseMixedSidecarWarning).toBe('伴随文件移动未完成（EXISTS）：Song; Live.lrc; 伴随文件移动失败：Song (Live).txt（EIO）。');
   });
 });

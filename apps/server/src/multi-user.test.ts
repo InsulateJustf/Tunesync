@@ -189,6 +189,7 @@ describe('Lightweight Multi-User / Household Spaces', () => {
 
     for (const { url, payload } of [
       { url: '/api/local-folders/dedup/quarantine', payload: { items: [] } },
+      { url: '/api/local-folders/organize/execute', payload: { items: [] } },
       { url: '/api/local-folders/operations/lopb_member/restore', payload: {} },
       { url: '/api/local-folders/operations/lopb_member/purge', payload: { confirm: true } },
     ]) {

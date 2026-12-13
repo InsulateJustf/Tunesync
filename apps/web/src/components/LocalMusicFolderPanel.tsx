@@ -26,6 +26,7 @@ import type {
 import { api } from '../api';
 import { useI18n } from '../lib/i18n';
 import { LocalFolderDedupView } from './LocalFolderDedupView';
+import { LocalFolderOrganizeView } from './LocalFolderOrganizeView';
 import { LocalFileOperationHistoryView } from './LocalFileOperationHistoryView';
 import { formatDuration, getPlatformLabel } from './Badges';
 import {
@@ -80,9 +81,10 @@ export function LocalMusicFolderPanel({
   const [savingQuarantineDir, setSavingQuarantineDir] = useState(false);
   const [priorityUpdating, setPriorityUpdating] = useState(false);
   const [truncatedScanLimits, setTruncatedScanLimits] = useState<Record<string, number>>({});
-  const [activeView, setActiveView] = useState<'manage' | 'dedup' | 'history'>(() => {
+  const [organizeHandoff, setOrganizeHandoff] = useState<{ folderIds: string[]; trackIds: string[] } | null>(null);
+  const [activeView, setActiveView] = useState<'manage' | 'dedup' | 'organize' | 'history'>(() => {
     const requested = new URLSearchParams(window.location.search).get('localView');
-    return requested === 'dedup' || requested === 'history' ? requested : 'manage';
+    return requested === 'dedup' || requested === 'organize' || requested === 'history' ? requested : 'manage';
   });
 
   // Add folder modal
@@ -141,7 +143,8 @@ export function LocalMusicFolderPanel({
   useEffect(() => {
     const onPopState = () => {
       const requested = new URLSearchParams(window.location.search).get('localView');
-      setActiveView(requested === 'dedup' || requested === 'history' ? requested : 'manage');
+      setOrganizeHandoff(null);
+      setActiveView(requested === 'dedup' || requested === 'organize' || requested === 'history' ? requested : 'manage');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -307,7 +310,11 @@ export function LocalMusicFolderPanel({
       setPriorityUpdating(false);
     }
   };
-  const handleViewChange = (nextView: 'manage' | 'dedup' | 'history') => {
+  const handleViewChange = (
+    nextView: 'manage' | 'dedup' | 'organize' | 'history',
+    handoff?: { folderIds: string[]; trackIds: string[] },
+  ) => {
+    setOrganizeHandoff(handoff ?? null);
     setActiveView(nextView);
     const url = new URL(window.location.href);
     if (nextView === 'manage') url.searchParams.delete('localView');
@@ -399,42 +406,53 @@ export function LocalMusicFolderPanel({
         />
         <CardBody>
           <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/60 p-1 sm:grid-cols-4" role="tablist" aria-label={t('localFolders.viewsLabel')}>
-            {[
+            {([
               { id: 'manage', label: t('localFolders.viewManage') },
               { id: 'dedup', label: t('localFolders.viewDedup') },
               { id: 'organize', label: t('localFolders.viewOrganize') },
               { id: 'history', label: t('localFolders.viewHistory') },
-            ].map((view) => {
-              const available = view.id !== 'organize';
-              return (
+            ] as const).map((view) => (
                 <button
                   key={view.id}
                   type="button"
                   role="tab"
                   aria-selected={view.id === activeView}
-                  disabled={!available}
-                  onClick={() => {
-                    if (view.id === 'manage' || view.id === 'dedup' || view.id === 'history') handleViewChange(view.id);
-                  }}
-                  className={`min-w-0 break-words rounded-lg px-3 py-2 text-xs font-medium ${view.id === activeView ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : !available ? 'text-slate-400 dark:text-zinc-600 cursor-not-allowed' : 'text-slate-600 dark:text-zinc-400 hover:bg-white/70 dark:hover:bg-zinc-800/60'}`}
+                  onClick={() => handleViewChange(view.id)}
+                  className={`min-w-0 break-words rounded-lg px-3 py-2 text-xs font-medium ${view.id === activeView ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : 'text-slate-600 dark:text-zinc-400 hover:bg-white/70 dark:hover:bg-zinc-800/60'}`}
                 >
                   {view.label}
                 </button>
-              );
-            })}
+              ))}
           </div>
+          {activeView === 'dedup' && organizeHandoff && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mb-4"
+              onClick={() => handleViewChange('organize', organizeHandoff)}
+            >
+              {t('localFolders.dedup.continueOrganizingKeepers')}
+            </Button>
+          )}
 
           {activeView === 'dedup' ? (
             <LocalFolderDedupView
               folders={folders}
               onNotify={onNotify}
-              onQuarantined={() => {
+              onQuarantined={(handoff) => {
                 void loadFolders();
-                handleViewChange('history');
+                setOrganizeHandoff(handoff);
               }}
             />
           ) : activeView === 'history' ? (
             <LocalFileOperationHistoryView onNotify={onNotify} onFoldersChanged={() => void loadFolders()} />
+          ) : activeView === 'organize' ? (
+            <LocalFolderOrganizeView
+              folders={folders}
+              handoff={organizeHandoff}
+              onNotify={onNotify}
+              onFoldersChanged={() => void loadFolders()}
+            />
           ) : (
             <>
           <form onSubmit={handleSaveQuarantineDir} className="mb-4 flex flex-col gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:flex-row sm:items-end">
