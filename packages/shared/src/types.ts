@@ -1402,6 +1402,7 @@ export type LocalFolderDedupVersionBucket = 'MAIN' | 'LIVE' | 'REMIX' | 'INSTRUM
 export interface LocalFolderDedupTrackDto {
   track: LocalMusicTrackDto;
   inodeKey: string | null;
+  entryKey: string;
   linkCount: number;
   isHardlink: boolean;
   defaultSelectedForQuarantine: boolean;

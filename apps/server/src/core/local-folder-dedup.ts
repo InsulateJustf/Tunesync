@@ -22,8 +22,11 @@ import type { LocalMusicFolderService } from './local-folder.js';
 type IndexedTrack = {
   track: LocalMusicTrackDto;
   inodeKey: string;
+  entryKey: string;
   device: bigint;
   inode: bigint;
+  size: bigint;
+  mtimeNs: bigint;
   linkCount: number;
   tagSchemaVersion: number;
 };
@@ -102,7 +105,9 @@ export class LocalFolderDedupService {
     if (input.refreshBeforeScan) {
       for (const folder of folders) scanResults.push(await this.localFolders.scanFolder(folder.id));
     }
-    for (const result of scanResults) warnings.push(...result.warnings);
+    for (const result of scanResults) {
+      for (const warning of result.warnings) warnings.push(warning);
+    }
 
     const folderById = new Map(folders.map((folder) => [folder.id, folder]));
     const indexedTracks = this.localFolders.listTracksForFolders(folders.map((folder) => folder.id));
@@ -116,12 +121,24 @@ export class LocalFolderDedupService {
       for (const row of rows) tagSchemaVersions.set(row.id, row.tagSchemaVersion);
     }
     const currentTracks: IndexedTrack[] = [];
+    const parentDirectoryKeys = new Map<string, string | null>();
     let staleTrackCount = 0;
     for (let index = 0; index < indexedTracks.length; index += 1) {
       const track = indexedTracks[index]!;
       try {
         const stat = await fs.promises.lstat(track.absolutePath, { bigint: true });
+        const parentPath = path.dirname(track.absolutePath);
+        if (!parentDirectoryKeys.has(parentPath)) {
+          try {
+            const parentStat = await fs.promises.stat(parentPath, { bigint: true });
+            parentDirectoryKeys.set(parentPath, `${parentStat.dev}:${parentStat.ino}`);
+          } catch {
+            parentDirectoryKeys.set(parentPath, null);
+          }
+        }
+        const parentKey = parentDirectoryKeys.get(parentPath);
         if (
+          !parentKey ||
           !stat.isFile() ||
           Number(stat.size) !== track.fileSizeBytes ||
           !matchesIndexedMtime(tagSchemaVersions.get(track.id) ?? Number.MAX_SAFE_INTEGER, track, mtimeMsFromNanoseconds(stat.mtimeNs))
@@ -132,8 +149,11 @@ export class LocalFolderDedupService {
         currentTracks.push({
           track,
           inodeKey: `${stat.dev}:${stat.ino}`,
+          entryKey: JSON.stringify([parentKey, path.basename(track.relativePath)]),
           device: stat.dev,
           inode: stat.ino,
+          size: stat.size,
+          mtimeNs: stat.mtimeNs,
           linkCount: Number(stat.nlink),
           tagSchemaVersion: tagSchemaVersions.get(track.id) ?? Number.MAX_SAFE_INTEGER,
         });
@@ -164,7 +184,7 @@ export class LocalFolderDedupService {
       for (const indexed of candidates) {
         candidatesVisited += 1;
         if (candidatesVisited % 10 === 0) await setImmediate();
-        let digest = indexed.track.contentSha256?.toLowerCase() ?? '';
+        let digest = indexed.tagSchemaVersion === 0 ? '' : indexed.track.contentSha256?.toLowerCase() ?? '';
         if (!/^[a-f0-9]{64}$/.test(digest)) {
           try {
             const hash = crypto.createHash('sha256');
@@ -175,8 +195,8 @@ export class LocalFolderDedupService {
             const stat = await fs.promises.lstat(indexed.track.absolutePath, { bigint: true });
             if (
               !stat.isFile() ||
-              Number(stat.size) !== indexed.track.fileSizeBytes ||
-              !matchesIndexedMtime(indexed.tagSchemaVersion, indexed.track, mtimeMsFromNanoseconds(stat.mtimeNs)) ||
+              stat.size !== indexed.size ||
+              stat.mtimeNs !== indexed.mtimeNs ||
               stat.dev !== indexed.device ||
               stat.ino !== indexed.inode
             ) {
@@ -243,14 +263,13 @@ export class LocalFolderDedupService {
       versionBucket: LocalFolderDedupGroupDto['versionBucket'],
     ): LocalFolderDedupGroupDto => {
       const ordered = [...members].sort(orderedTrack);
-      const selectedPathsByInode = new Map<string, Set<string>>();
+      const selectedEntriesByInode = new Map<string, Set<string>>();
       const selectedEntryIdByPath = new Map<string, string>();
       for (const member of ordered) {
-        const canonicalPath = path.resolve(member.track.absolutePath);
-        const paths = selectedPathsByInode.get(member.inodeKey) ?? new Set<string>();
-        paths.add(canonicalPath);
-        selectedPathsByInode.set(member.inodeKey, paths);
-        if (!selectedEntryIdByPath.has(canonicalPath)) selectedEntryIdByPath.set(canonicalPath, member.track.id);
+        const entries = selectedEntriesByInode.get(member.inodeKey) ?? new Set<string>();
+        entries.add(member.entryKey);
+        selectedEntriesByInode.set(member.inodeKey, entries);
+        if (!selectedEntryIdByPath.has(member.entryKey)) selectedEntryIdByPath.set(member.entryKey, member.track.id);
       }
       let keeper = members[0]!;
       for (let index = 1; index < members.length; index += 1) {
@@ -262,11 +281,12 @@ export class LocalFolderDedupService {
           return {
           track: indexed.track,
           inodeKey: indexed.inodeKey,
+          entryKey: indexed.entryKey,
           linkCount: indexed.linkCount,
           isHardlink,
           defaultSelectedForQuarantine: indexed.track.id !== keeper.track.id && !isHardlink &&
-            selectedEntryIdByPath.get(path.resolve(indexed.track.absolutePath)) === indexed.track.id &&
-            (selectedPathsByInode.get(indexed.inodeKey)?.size ?? 0) === indexed.linkCount,
+            selectedEntryIdByPath.get(indexed.entryKey) === indexed.track.id &&
+            (selectedEntriesByInode.get(indexed.inodeKey)?.size ?? 0) === indexed.linkCount,
         };
       });
       let exactReclaimableBytes = 0;
@@ -382,7 +402,7 @@ export class LocalFolderDedupService {
     for (const versionBucket of versionBuckets) {
       const titleGroups = fuzzyTitleGroupsByVersion.get(versionBucket)!;
       const identityGroups = new Map<string, {
-        titleKey: string;
+        identityTitleKey: string;
         tracks: IndexedTrack[];
         canonical: CanonicalTrack;
       }>();
@@ -392,16 +412,19 @@ export class LocalFolderDedupService {
           if (matchedByIsrcIds.has(indexed.track.id)) continue;
           const canonical = canonicalById.get(indexed.track.id)!;
           const artistsKey = JSON.stringify(canonical.artists.map(normalizeComparable).sort());
-          const identityKey = JSON.stringify([titleKey, artistsKey, canonical.durationMs ?? null]);
+          const rawTitleKey = canonical.title.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+          const identityKey = JSON.stringify([rawTitleKey, artistsKey, canonical.durationMs ?? null]);
           const identityGroup = identityGroups.get(identityKey);
           if (identityGroup) identityGroup.tracks.push(indexed);
-          else identityGroups.set(identityKey, { titleKey, tracks: [indexed], canonical });
+          else identityGroups.set(identityKey, { identityTitleKey: rawTitleKey, tracks: [indexed], canonical });
           if ((memberIndex + 1) % 100 === 0) await setImmediate();
         }
       }
 
-      const nodes = [...identityGroups.values()];
-      const parents = nodes.map((_node, index) => index);
+      const nodes = [...identityGroups.values()].sort((left, right) =>
+        compareText(left.identityTitleKey, right.identityTitleKey),
+      );
+      const adjacentCandidates = nodes.map(() => new Set<number>());
       const titleIndex = new Map<string, number[]>();
       let comparisons = 0;
       for (let index = 0; index < nodes.length; index += 1) {
@@ -435,11 +458,8 @@ export class LocalFolderDedupService {
             candidateTrack.durationMs !== undefined &&
             Math.abs(sourceTrack.durationMs - candidateTrack.durationMs) > 10_000
           ) continue;
-          let leftRoot = previousIndex;
-          while (parents[leftRoot] !== leftRoot) leftRoot = parents[leftRoot]!;
-          let rightRoot = index;
-          while (parents[rightRoot] !== rightRoot) rightRoot = parents[rightRoot]!;
-          if (leftRoot !== rightRoot) parents[rightRoot] = leftRoot;
+          adjacentCandidates[index]!.add(previousIndex);
+          adjacentCandidates[previousIndex]!.add(index);
         }
         for (const signature of signatures) {
           const indexedNodes = titleIndex.get(signature) ?? [];
@@ -449,17 +469,26 @@ export class LocalFolderDedupService {
         if ((index + 1) % 100 === 0) await setImmediate();
       }
 
-      const connectedGroups = new Map<number, IndexedTrack[]>();
+      const assignedNodes = new Set<number>();
       for (let index = 0; index < nodes.length; index += 1) {
-        let root = index;
-        while (parents[root] !== root) root = parents[root]!;
-        const group = connectedGroups.get(root);
-        if (group) group.push(...nodes[index]!.tracks);
-        else connectedGroups.set(root, [...nodes[index]!.tracks]);
+        if (assignedNodes.has(index)) continue;
+        const cluster = [index];
+        assignedNodes.add(index);
+        const clusterCandidates = [...adjacentCandidates[index]!].sort((left, right) => left - right);
+        for (const candidateIndex of clusterCandidates) {
+          if (assignedNodes.has(candidateIndex)) continue;
+          if (!cluster.every((memberIndex) => adjacentCandidates[memberIndex]!.has(candidateIndex))) continue;
+          cluster.push(candidateIndex);
+          assignedNodes.add(candidateIndex);
+        }
+        if (cluster.length > 1) {
+          const group: IndexedTrack[] = [];
+          for (const memberIndex of cluster) {
+            for (const indexed of nodes[memberIndex]!.tracks) group.push(indexed);
+          }
+          fuzzyGroups.push(makeGroup('FUZZY', group, versionBucket));
+        }
         if ((index + 1) % 100 === 0) await setImmediate();
-      }
-      for (const group of connectedGroups.values()) {
-        if (group.length > 1) fuzzyGroups.push(makeGroup('FUZZY', group, versionBucket));
       }
     }
     fuzzyGroups.sort((left, right) => compareText(left.id, right.id));
