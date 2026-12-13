@@ -286,6 +286,7 @@ export const localFileOpItems = sqliteTable('local_file_op_items', {
   modifiedAtMs: real('modified_at_ms').notNull(),
   contentSha256: text('content_sha256'),
   inodeKey: text('inode_key'),
+  targetInodeKey: text('target_inode_key'),
   sidecarsJson: text('sidecars_json').notNull().default('[]'),
   temporaryFilesJson: text('temporary_files_json').notNull().default('[]'),
   sourceTrackIdsJson: text('source_track_ids_json').notNull().default('[]'),

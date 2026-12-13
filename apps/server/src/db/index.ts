@@ -291,6 +291,7 @@ CREATE TABLE IF NOT EXISTS local_file_op_items (
   modified_at_ms REAL NOT NULL,
   content_sha256 TEXT,
   inode_key TEXT,
+  target_inode_key TEXT,
   sidecars_json TEXT NOT NULL DEFAULT '[]',
   temporary_files_json TEXT NOT NULL DEFAULT '[]',
   source_track_ids_json TEXT NOT NULL DEFAULT '[]',
@@ -496,6 +497,9 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
   }
   if (!localFileOpItemColumns.has('source_track_ids_json')) {
     sqlite.exec("ALTER TABLE local_file_op_items ADD COLUMN source_track_ids_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!localFileOpItemColumns.has('target_inode_key')) {
+    sqlite.exec('ALTER TABLE local_file_op_items ADD COLUMN target_inode_key TEXT');
   }
   const runColumns = sqlite.prepare('PRAGMA table_info(sync_runs)').all() as Array<{ name: string }>;
   if (!runColumns.some((c) => c.name === 'removed_count')) {

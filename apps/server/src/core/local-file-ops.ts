@@ -1016,6 +1016,9 @@ export class LocalFileOpsService {
               const persistFallbackWarning = () => this.persistBatchWarning(batchId, batchWarnings, HARDLINK_FALLBACK_WARNING);
               const moveResult = this.moveNoReplace(sourcePath, targetPath, sourceStat, {
                 onFallback: persistFallbackWarning,
+                onPublished: (identity) => {
+                  this.setItem(itemBeforeMove, { targetInodeKey: identityKey(identity) });
+                },
                 allowCrossDeviceCopy: !sourceSharesKeeper,
                 onTemporaryOwned: (ownership) => this.persistTemporaryOwnership(itemRow.id, ownership),
                 onTemporaryRemoved: (temporaryPath) => this.removeTemporaryOwnership(itemRow.id, temporaryPath),
@@ -1338,7 +1341,18 @@ export class LocalFileOpsService {
             return { status: 'FAILED', message };
           }
         }
-        if (!source && target?.isFile()) return { status: 'MOVED', message: null };
+        if (!source && target?.isFile()) {
+          if (
+            target.size !== item.fileSizeBytes ||
+            (item.targetInodeKey && !hasIdentity(item.targetInodeKey, this.fs.lstatBigintSync(item.targetPath))) ||
+            (item.contentSha256 && this.hashFile(item.targetPath) !== item.contentSha256.toLowerCase())
+          ) {
+            const message = '启动对账无法验证目标文件，已保留供人工核查。';
+            warnings.add(message);
+            return { status: 'FAILED', message };
+          }
+          return { status: 'MOVED', message: null };
+        }
         if (source?.isFile() && !target) return { status: 'SKIPPED', message: null };
         if (source && target) {
           const message = '启动对账发现源文件与目标文件同时存在，未删除任一文件。';

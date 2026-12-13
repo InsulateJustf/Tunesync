@@ -248,6 +248,7 @@ function insertRunningQuarantineItem(
   },
 ): void {
   const sourceStat = fs.existsSync(item.sourcePath) ? fs.lstatSync(item.sourcePath, { bigint: true }) : null;
+  const recordedStat = sourceStat ?? (fs.existsSync(item.targetPath) ? fs.lstatSync(item.targetPath, { bigint: true }) : null);
   fixture.bundle.ctx.sqlite.prepare(`
     INSERT INTO local_file_op_items (
       id, batch_id, folder_id, folder_name, source_path, target_path, keeper_path,
@@ -260,7 +261,7 @@ function insertRunningQuarantineItem(
     fixture.duplicateFolderId,
     item.sourcePath,
     item.targetPath,
-    fixture.duplicateTrack?.fileSizeBytes ?? (sourceStat ? Number(sourceStat.size) : 0),
+    fixture.duplicateTrack?.fileSizeBytes ?? (recordedStat ? Number(recordedStat.size) : 0),
     fixture.duplicateTrack?.modifiedAtMs ?? (sourceStat ? Number(fs.statSync(item.sourcePath).mtimeMs) : 0),
     fixture.duplicateTrack?.contentSha256 ?? null,
     item.inodeKey === undefined && sourceStat ? `${sourceStat.dev}:${sourceStat.ino}` : item.inodeKey ?? null,
@@ -869,7 +870,7 @@ describe('local folder quarantine HTTP API', () => {
     }
   });
 
-  it.each([false, true])('removes the interrupted source index even after its empty parent disappears (recorded aliases: %s)', async (recordedAliases) => {
+  it.each(['legacy', 'recorded', 'replacement'])('reconciles a moved audio file after empty-parent cleanup (%s)', async (scenario) => {
     const fixture = await createQuarantineFixture();
     fixture.bundle.ctx.sqlite.prepare('CREATE TEMP TABLE crash_index_checkpoint AS SELECT * FROM local_music_tracks WHERE folder_id = ?')
       .run(fixture.duplicateFolderId);
@@ -882,17 +883,29 @@ describe('local folder quarantine HTTP API', () => {
     fixture.bundle.ctx.sqlite.prepare('INSERT INTO local_music_tracks SELECT * FROM crash_index_checkpoint').run();
     fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_batches SET status = ? WHERE id = ?').run('RUNNING', moved.json().batch.id);
     fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET status = ? WHERE id = ?').run('PENDING', moved.json().items[0].id);
-    if (!recordedAliases) fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET source_track_ids_json = ? WHERE id = ?')
+    if (scenario === 'legacy') fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET source_track_ids_json = ?, target_inode_key = NULL WHERE id = ?')
       .run('[]', moved.json().items[0].id);
+    const targetPath = moved.json().items[0].targetPath;
+    if (scenario === 'replacement') {
+      fs.renameSync(targetPath, `${targetPath}.original`);
+      fs.copyFileSync(`${targetPath}.original`, targetPath);
+    }
     await fixture.bundle.app.close();
     const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
     try {
       const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${moved.json().batch.id}` });
       expect(detail.json().batch.status).toBe('INTERRUPTED');
-      expect(detail.json().items[0].status).toBe('MOVED');
+      expect(detail.json().items[0].status).toBe(scenario === 'replacement' ? 'FAILED' : 'MOVED');
       const indexed = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/${fixture.duplicateFolderId}/tracks` });
       expect(indexed.statusCode, indexed.body).toBe(200);
-      expect(indexed.json().tracks).toEqual([]);
+      expect(indexed.json().tracks).toHaveLength(scenario === 'replacement' ? 1 : 0);
+      if (scenario === 'replacement') {
+        const purge = await restarted.app.inject({
+          method: 'POST', url: `/api/local-folders/operations/${moved.json().batch.id}/purge`, payload: { confirm: true },
+        });
+        expect(purge.statusCode, purge.body).toBe(200);
+        expect(fs.readFileSync(targetPath)).toEqual(buildFlac('Signal'));
+      }
     } finally {
       await restarted.app.close();
     }
