@@ -770,7 +770,8 @@ describe('local folder quarantine HTTP API', () => {
       ) VALUES (?, ?, ?, 'Duplicates', ?, ?, NULL, ?, ?, NULL, NULL, ?, 'PENDING', NULL, ?, ?)
     `);
     const now = Date.now();
-    insertItem.run('lopi_moved', batchId, fixture.duplicateFolderId, fixture.duplicatePath, movedTarget, movedSourceSnapshot.size, movedSourceSnapshot.mtimeMs, JSON.stringify([{ sourcePath: movedSidecarSource, targetPath: movedSidecarTarget, status: 'MOVED' }]), now, now);
+    const movedSidecarIdentity = fs.lstatSync(movedSidecarTarget, { bigint: true });
+    insertItem.run('lopi_moved', batchId, fixture.duplicateFolderId, fixture.duplicatePath, movedTarget, movedSourceSnapshot.size, movedSourceSnapshot.mtimeMs, JSON.stringify([{ sourcePath: movedSidecarSource, targetPath: movedSidecarTarget, status: 'MOVED', targetIdentity: `${movedSidecarIdentity.dev}:${movedSidecarIdentity.ino}` }]), now, now);
     insertItem.run('lopi_both', batchId, fixture.duplicateFolderId, bothSource, bothTarget, Buffer.byteLength('target audio'), 1, '[]', now, now);
     insertItem.run('lopi_pending', batchId, fixture.duplicateFolderId, pendingSource, pendingTarget, Buffer.byteLength('pending audio'), 1, '[]', now, now);
     const ownedTemporaries = [orphanTmp, recoverableStage].map((temporaryPath) => {
@@ -943,6 +944,10 @@ describe('local folder quarantine HTTP API', () => {
       targetPath: audioTarget,
       device: String(ownedIdentity.dev),
       inode: String(ownedIdentity.ino),
+      sourceDevice: String(fs.lstatSync(fixture.duplicatePath, { bigint: true }).dev),
+      sourceInode: String(fs.lstatSync(fixture.duplicatePath, { bigint: true }).ino),
+      sourceSize: fs.statSync(fixture.duplicatePath).size,
+      sourceMtimeMs: fs.statSync(fixture.duplicatePath).mtimeMs,
     }]), 'lopi_owned_temporaries');
     await fixture.bundle.app.close();
     const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });

@@ -93,6 +93,10 @@ type TemporaryFileOwnership = {
   targetPath: string;
   device: string;
   inode: string;
+  sourceDevice: string;
+  sourceInode: string;
+  sourceSize: number;
+  sourceMtimeMs: number;
 };
 type MoveOptions = {
   onFallback?: () => void;
@@ -519,6 +523,10 @@ export class LocalFileOpsService {
         targetPath,
         device: String(temporaryIdentity.dev),
         inode: String(temporaryIdentity.ino),
+        sourceDevice: String(originalIdentity.dev),
+        sourceInode: String(originalIdentity.ino),
+        sourceSize: initialSource.size,
+        sourceMtimeMs: initialSource.mtimeMs,
       });
       const sourceHash = crypto.createHash('sha256');
       const sourceBuffer = Buffer.allocUnsafe(256 * 1024);
@@ -999,7 +1007,10 @@ export class LocalFileOpsService {
               this.ensureDirectoriesWithinRoot(quarantineDir, path.dirname(targetPath));
               const itemBeforeMove = this.ctx.db.select().from(localFileOpItems)
                 .where(eq(localFileOpItems.id, itemRow.id)).get()!;
-              this.setItem(itemBeforeMove, { sidecarsJson: JSON.stringify(sidecarPlan) });
+              this.setItem(itemBeforeMove, {
+                sidecarsJson: JSON.stringify(sidecarPlan),
+                sourceTrackIdsJson: JSON.stringify(aliasedTrackIds),
+              });
               sidecars = sidecarPlan.map((sidecar) => ({ ...sidecar }));
               this.setItem(itemBeforeMove, { inodeKey: sourceIdentity ? identityKey(sourceIdentity) : null });
               const persistFallbackWarning = () => this.persistBatchWarning(batchId, batchWarnings, HARDLINK_FALLBACK_WARNING);
@@ -1095,6 +1106,9 @@ export class LocalFileOpsService {
           status = 'FAILED';
           message = operationFailureMessage(error);
         }
+      }
+      if (status !== 'MOVED') {
+        sidecars = sidecars.map((sidecar) => sidecar.status === 'PENDING' ? { ...sidecar, status: 'SKIPPED' } : sidecar);
       }
       const currentItem = this.ctx.db.select().from(localFileOpItems).where(eq(localFileOpItems.id, itemRow.id)).get()!;
       this.setItem(currentItem, {
@@ -1205,7 +1219,10 @@ export class LocalFileOpsService {
             const source = pathStat(this.fs, ownership.sourcePath);
             const target = pathStat(this.fs, ownership.targetPath);
             safeToRemove = hasIdentity(`${ownership.device}:${ownership.inode}`, identity) || false;
-            safeToRemove = safeToRemove && (!!source?.isFile() || (!!target?.isFile() && this.sameContent(entryPath, ownership.targetPath)));
+            const sourceIdentity = source?.isFile() ? this.fs.lstatBigintSync(ownership.sourcePath) : null;
+            const sourceUnchanged = sourceIdentity && source && hasIdentity(`${ownership.sourceDevice}:${ownership.sourceInode}`, sourceIdentity) &&
+              sourceIdentity.size === BigInt(ownership.sourceSize) && source.mtimeMs === ownership.sourceMtimeMs;
+            safeToRemove = safeToRemove && (sourceUnchanged || (!!target?.isFile() && this.sameContent(entryPath, ownership.targetPath)));
           } catch {
             safeToRemove = false;
           }
@@ -1239,7 +1256,8 @@ export class LocalFileOpsService {
         if (batch.transferMode === 'MOVE') {
           if (target?.isFile() && !source) {
             const targetIdentity = this.fs.lstatBigintSync(sidecar.targetPath);
-            if (hasIdentity(sidecar.targetIdentity, targetIdentity) || hasIdentity(sidecar.sourceIdentity, targetIdentity) || sidecar.status === 'MOVED') {
+            if (hasIdentity(sidecar.targetIdentity, targetIdentity) || hasIdentity(sidecar.sourceIdentity, targetIdentity) ||
+              (sidecar.status === 'MOVED' && item.status === 'MOVED' && !sidecar.targetIdentity && !sidecar.sourceIdentity)) {
               return { ...sidecar, status: 'MOVED', targetIdentity: identityKey(targetIdentity) };
             }
             warnings.add(`启动对账无法证明伴随文件目标归属：${path.basename(sidecar.targetPath)}`);
@@ -1351,6 +1369,16 @@ export class LocalFileOpsService {
 
   private removeMovedSourceFromIndex(item: ItemRow, folders: Map<string, FolderRow>, affectedFolderIds: Set<string>): void {
     if (!item.folderId) return;
+    const recordedTrackIds = parseJson<string[]>(item.sourceTrackIdsJson, []);
+    if (recordedTrackIds.length > 0) {
+      const rows = this.ctx.db.select({ id: localMusicTracks.id, folderId: localMusicTracks.folderId })
+        .from(localMusicTracks).where(inArray(localMusicTracks.id, recordedTrackIds)).all();
+      if (rows.length > 0) {
+        this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, rows.map((row) => row.id))).run();
+        for (const row of rows) affectedFolderIds.add(row.folderId);
+      }
+      return;
+    }
     let sourceKey: string;
     try {
       sourceKey = this.entryKeyForPath(item.sourcePath);

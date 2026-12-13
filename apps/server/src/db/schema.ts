@@ -288,6 +288,7 @@ export const localFileOpItems = sqliteTable('local_file_op_items', {
   inodeKey: text('inode_key'),
   sidecarsJson: text('sidecars_json').notNull().default('[]'),
   temporaryFilesJson: text('temporary_files_json').notNull().default('[]'),
+  sourceTrackIdsJson: text('source_track_ids_json').notNull().default('[]'),
   status: text('status').notNull(),
   errorMessage: text('error_message'),
   createdAt: integer('created_at').notNull(),
