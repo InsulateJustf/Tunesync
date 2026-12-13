@@ -1318,10 +1318,15 @@ export interface ScrobbleSyncPlaylistResultDto {
 // Phase 10: Local Music Folder Direct Scanner & Compliant Interop
 // =============================================================================
 
+export interface LocalMusicFolderSettingsDto {
+  quarantineDir: string | null;
+}
+
 export interface LocalMusicFolderDto {
   id: string;
   name: string;
   folderPath: string;
+  priorityOrder: number;
   trackCount: number;
   losslessCount: number;
   totalSizeBytes: number;
@@ -1341,6 +1346,11 @@ export interface LocalMusicTrackDto {
   fileSizeBytes: number;
   title: string;
   artists: string[];
+  albumArtist: string | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  hasEmbeddedTags: boolean;
+  contentSha256: string | null;
   album: string | null;
   year: string | null;
   durationMs: number | null;
@@ -1366,6 +1376,8 @@ export interface LocalMusicScanResultDto {
   skippedUnchanged: number;
   removedMissing: number;
   durationMs: number;
+  truncated: boolean;
+  maxScanFiles: number;
   warnings: string[];
 }
 

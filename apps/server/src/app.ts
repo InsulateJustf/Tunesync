@@ -210,7 +210,9 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
         pathname.startsWith('/api/settings/musicbrainz/') ||
         pathname === '/api/settings/scrobble' ||
         pathname.startsWith('/api/settings/scrobble/') ||
-        (pathname.startsWith('/api/settings') && req.method !== 'GET');
+        (pathname.startsWith('/api/settings') && req.method !== 'GET') ||
+        (pathname === '/api/local-folders/settings' && req.method === 'PUT') ||
+        (pathname === '/api/local-folders/priority' && req.method === 'PUT');
       if (isAdminOnly) {
         void reply.code(403).send({
           error: '仅管理员可执行此操作',

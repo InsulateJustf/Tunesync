@@ -1678,6 +1678,16 @@ export const CreateLocalMusicFolderSchema = z.object({
 });
 export type CreateLocalMusicFolderInput = z.infer<typeof CreateLocalMusicFolderSchema>;
 
+export const UpdateLocalMusicFolderSettingsSchema = z.object({
+  quarantineDir: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
+});
+export type UpdateLocalMusicFolderSettingsInput = z.infer<typeof UpdateLocalMusicFolderSettingsSchema>;
+
+export const ReorderLocalMusicFoldersSchema = z.object({
+  folderIds: z.array(z.string().trim().min(1)).min(1).max(1000),
+});
+export type ReorderLocalMusicFoldersInput = z.infer<typeof ReorderLocalMusicFoldersSchema>;
+
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   losslessOnly: QueryBoolSchema,

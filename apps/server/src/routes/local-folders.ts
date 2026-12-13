@@ -3,6 +3,8 @@ import {
   CreateLocalMusicFolderSchema,
   LocalMusicFolderTracksQuerySchema,
   MatchPlaylistToLocalFolderSchema,
+  ReorderLocalMusicFoldersSchema,
+  UpdateLocalMusicFolderSettingsSchema,
 } from '@tunesync/shared';
 import {
   LocalFolderError,
@@ -14,6 +16,41 @@ export function registerLocalFolderRoutes(
   app: FastifyInstance,
   localFolderService: LocalMusicFolderService,
 ): void {
+  app.get('/api/local-folders/settings', async (_req, reply) => {
+    try {
+      return localFolderService.getFolderSettings();
+    } catch (err) {
+      if (err instanceof LocalFolderError) return reply.code(err.statusCode).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.put('/api/local-folders/settings', async (req, reply) => {
+    const parsed = UpdateLocalMusicFolderSettingsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: '隔离目录设置参数无效', details: parsed.error.flatten() });
+    }
+    try {
+      return localFolderService.setQuarantineDir(parsed.data.quarantineDir);
+    } catch (err) {
+      if (err instanceof LocalFolderError) return reply.code(err.statusCode).send({ error: err.message });
+      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.put('/api/local-folders/priority', async (req, reply) => {
+    const parsed = ReorderLocalMusicFoldersSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: '目录优先级参数无效', details: parsed.error.flatten() });
+    }
+    try {
+      return localFolderService.reorderFolders(parsed.data.folderIds);
+    } catch (err) {
+      if (err instanceof LocalFolderError) return reply.code(err.statusCode).send({ error: err.message });
+      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.get('/api/local-folders', async () => {
     return localFolderService.listFolders();
   });

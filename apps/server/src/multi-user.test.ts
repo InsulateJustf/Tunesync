@@ -173,6 +173,20 @@ describe('Lightweight Multi-User / Household Spaces', () => {
     });
     expect(forbiddenSettings.statusCode).toBe(403);
 
+    for (const { url, payload } of [
+      { url: '/api/local-folders/settings', payload: { quarantineDir: '/tmp/tunesync-quarantine' } },
+      { url: '/api/local-folders/priority', payload: { folderIds: ['folder-a'] } },
+    ]) {
+      const denied = await bundle.app.inject({
+        method: 'PUT',
+        url,
+        headers: { cookie: aliceCookie },
+        payload,
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().code).toBe('ADMIN_REQUIRED');
+    }
+
     for (const restrictedPath of [
       '/api/backup/export',
       '/api/settings/notifications',

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -72,6 +74,10 @@ export function LocalMusicFolderPanel({
   const [folders, setFolders] = useState<LocalMusicFolderDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [scanningId, setScanningId] = useState<string | null>(null);
+  const [quarantineDirInput, setQuarantineDirInput] = useState('');
+  const [savingQuarantineDir, setSavingQuarantineDir] = useState(false);
+  const [priorityUpdating, setPriorityUpdating] = useState(false);
+  const [truncatedScanLimits, setTruncatedScanLimits] = useState<Record<string, number>>({});
 
   // Add folder modal
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -109,9 +115,22 @@ export function LocalMusicFolderPanel({
     }
   }, [onNotify]);
 
+  const loadFolderSettings = useCallback(async () => {
+    try {
+      const settings = await api.getLocalFolderSettings();
+      setQuarantineDirInput(settings.quarantineDir ?? '');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [onNotify]);
+
   useEffect(() => {
     void loadFolders();
   }, [loadFolders]);
+
+  useEffect(() => {
+    void loadFolderSettings();
+  }, [loadFolderSettings]);
 
   useEffect(() => {
     if (!browseFolder) return;
@@ -177,6 +196,10 @@ export function LocalMusicFolderPanel({
         scanImmediately: true,
       });
       await loadFolders();
+      const scanResult = res.scanResult;
+      if (scanResult?.truncated) {
+        setTruncatedScanLimits((current) => ({ ...current, [res.folder.id]: scanResult.maxScanFiles }));
+      }
       setAddModalOpen(false);
       setFolderPathInput('');
       setFolderNameInput('');
@@ -199,6 +222,12 @@ export function LocalMusicFolderPanel({
     try {
       const res = await api.scanLocalFolder(folder.id);
       await loadFolders();
+      setTruncatedScanLimits((current) => {
+        const next = { ...current };
+        if (res.truncated) next[folder.id] = res.maxScanFiles;
+        else delete next[folder.id];
+        return next;
+      });
       onNotify(
         t('localFolders.scannedMsg', {
           total: res.folder.trackCount,
@@ -218,6 +247,11 @@ export function LocalMusicFolderPanel({
     if (!confirm(t('localFolders.removeConfirm', { name: folder.name }))) return;
     try {
       await api.deleteLocalFolder(folder.id);
+      setTruncatedScanLimits((current) => {
+        const next = { ...current };
+        delete next[folder.id];
+        return next;
+      });
       await loadFolders();
       onNotify(t('localFolders.removedMsg', { name: folder.name }));
     } catch (err) {
@@ -225,6 +259,39 @@ export function LocalMusicFolderPanel({
     }
   };
 
+  const handleSaveQuarantineDir = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quarantineDirInput.trim()) return;
+    setSavingQuarantineDir(true);
+    try {
+      const settings = await api.updateLocalFolderSettings(quarantineDirInput.trim());
+      setQuarantineDirInput(settings.quarantineDir ?? '');
+      onNotify(t('localFolders.quarantineSaved'));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setSavingQuarantineDir(false);
+    }
+  };
+
+  const handleMovePriority = async (folderIndex: number, direction: -1 | 1) => {
+    const targetIndex = folderIndex + direction;
+    if (targetIndex < 0 || targetIndex >= folders.length || priorityUpdating) return;
+    const folderIds = folders.map((folder) => folder.id);
+    const currentId = folderIds[folderIndex];
+    const targetId = folderIds[targetIndex];
+    if (currentId === undefined || targetId === undefined) return;
+    folderIds[folderIndex] = targetId;
+    folderIds[targetIndex] = currentId;
+    setPriorityUpdating(true);
+    try {
+      setFolders(await api.reorderLocalFolders(folderIds));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setPriorityUpdating(false);
+    }
+  };
   const handleImportToStreaming = async (folder: LocalMusicFolderDto) => {
     try {
       const res = await api.getLocalFolderTransferTracks(folder.id);
@@ -308,6 +375,56 @@ export function LocalMusicFolderPanel({
           }
         />
         <CardBody>
+          <div className="mb-4 flex rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/60 p-1" role="tablist" aria-label={t('localFolders.viewsLabel')}>
+            {[
+              { id: 'manage', label: t('localFolders.viewManage') },
+              { id: 'dedup', label: t('localFolders.viewDedup') },
+              { id: 'organize', label: t('localFolders.viewOrganize') },
+              { id: 'history', label: t('localFolders.viewHistory') },
+            ].map((view, index) => (
+              <button
+                key={view.id}
+                type="button"
+                role="tab"
+                aria-selected={index === 0}
+                disabled={index !== 0}
+                className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium ${index === 0 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : 'text-slate-400 dark:text-zinc-600 cursor-not-allowed'}`}
+              >
+                {view.label}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={handleSaveQuarantineDir} className="mb-4 flex flex-col gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:flex-row sm:items-end">
+            <FormField label={t('localFolders.quarantineDirLabel')} className="flex-1">
+              <Input
+                mono
+                value={quarantineDirInput}
+                onChange={(e) => setQuarantineDirInput(e.target.value)}
+                placeholder={t('localFolders.quarantineDirPh')}
+                required
+              />
+            </FormField>
+            <Button type="submit" variant="secondary" loading={savingQuarantineDir} disabled={!quarantineDirInput.trim()}>
+              {t('localFolders.saveQuarantineDir')}
+            </Button>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 sm:max-w-sm">{t('localFolders.quarantineDirDesc')}</p>
+          </form>
+
+          {Object.entries(truncatedScanLimits).map(([folderId, maxScanFiles]) => {
+            const folder = folders.find((entry) => entry.id === folderId);
+            if (!folder) return null;
+            return (
+              <AlertBanner
+                key={folderId}
+                tone="warning"
+                className="mb-3"
+                title={t('localFolders.truncatedWarningTitle', { name: folder.name })}
+                description={t('localFolders.truncatedWarningDesc', { max: maxScanFiles })}
+              />
+            );
+          })}
+
           {!loading && folders.length === 0 ? (
             <EmptyState
               icon={<FolderOpen className="size-5" />}
@@ -322,7 +439,7 @@ export function LocalMusicFolderPanel({
             />
           ) : (
             <div className="space-y-3">
-              {folders.map((folder) => {
+              {folders.map((folder, folderIndex) => {
                 const isScanning = scanningId === folder.id;
                 return (
                   <div
@@ -334,6 +451,9 @@ export function LocalMusicFolderPanel({
                         <span className="font-semibold text-[14.5px] text-slate-900 dark:text-zinc-100">
                           {folder.name}
                         </span>
+                        <Pill tone="neutral" mono>
+                          {t('localFolders.priorityBadge', { order: folder.priorityOrder + 1 })}
+                        </Pill>
                         <Pill tone="info" mono>
                           {t('localFolders.statsBadge', {
                             tracks: folder.trackCount,
@@ -350,6 +470,26 @@ export function LocalMusicFolderPanel({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={priorityUpdating || folderIndex === 0}
+                        aria-label={t('localFolders.moveUp')}
+                        title={t('localFolders.moveUp')}
+                        onClick={() => void handleMovePriority(folderIndex, -1)}
+                      >
+                        <ArrowUp className="size-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={priorityUpdating || folderIndex === folders.length - 1}
+                        aria-label={t('localFolders.moveDown')}
+                        title={t('localFolders.moveDown')}
+                        onClick={() => void handleMovePriority(folderIndex, 1)}
+                      >
+                        <ArrowDown className="size-3.5" />
+                      </Button>
                       <Button
                         variant="secondary"
                         size="sm"

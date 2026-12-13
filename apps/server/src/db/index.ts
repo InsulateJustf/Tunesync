@@ -220,6 +220,7 @@ CREATE TABLE IF NOT EXISTS local_music_folders (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   folder_path TEXT NOT NULL,
+  priority_order INTEGER NOT NULL DEFAULT 0,
   track_count INTEGER NOT NULL DEFAULT 0,
   lossless_count INTEGER NOT NULL DEFAULT 0,
   total_size_bytes INTEGER NOT NULL DEFAULT 0,
@@ -246,6 +247,12 @@ CREATE TABLE IF NOT EXISTS local_music_tracks (
   sample_rate_hz INTEGER,
   bit_depth INTEGER,
   bitrate_kbps INTEGER,
+  content_sha256 TEXT,
+  album_artist TEXT,
+  track_number INTEGER,
+  disc_number INTEGER,
+  has_embedded_tags INTEGER NOT NULL DEFAULT 0,
+  tag_schema_version INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
 
@@ -416,6 +423,28 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
   sqlite.exec(INIT_SQL);
 
   // Idempotent schema migrations for existing SQLite databases
+  const folderColumns = new Set(
+    (sqlite.prepare('PRAGMA table_info(local_music_folders)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  if (!folderColumns.has('priority_order')) {
+    sqlite.exec('ALTER TABLE local_music_folders ADD COLUMN priority_order INTEGER NOT NULL DEFAULT 0');
+  }
+  const localTrackColumns = new Set(
+    (sqlite.prepare('PRAGMA table_info(local_music_tracks)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  const localTrackMigrations = [
+    ['content_sha256', 'TEXT'],
+    ['album_artist', 'TEXT'],
+    ['track_number', 'INTEGER'],
+    ['disc_number', 'INTEGER'],
+    ['has_embedded_tags', 'INTEGER NOT NULL DEFAULT 0'],
+    ['tag_schema_version', 'INTEGER NOT NULL DEFAULT 0'],
+  ] as const;
+  for (const [name, definition] of localTrackMigrations) {
+    if (!localTrackColumns.has(name)) {
+      sqlite.exec(`ALTER TABLE local_music_tracks ADD COLUMN ${name} ${definition}`);
+    }
+  }
   const runColumns = sqlite.prepare('PRAGMA table_info(sync_runs)').all() as Array<{ name: string }>;
   if (!runColumns.some((c) => c.name === 'removed_count')) {
     sqlite.exec('ALTER TABLE sync_runs ADD COLUMN removed_count INTEGER NOT NULL DEFAULT 0');

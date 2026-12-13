@@ -68,6 +68,7 @@ import type {
   LibraryListResponseDto,
   LocalBackupFileDto,
   LocalMusicFolderDto,
+  LocalMusicFolderSettingsDto,
   LocalMusicFolderTracksResponseDto,
   LocalMusicScanResultDto,
   MatchPlaylistToLocalFolderInput,
@@ -1436,6 +1437,17 @@ export const api = {
 
   // Phase 10: Local Music Folder Direct Scanner & Compliant Interop
   getLocalFolders: () => request<LocalMusicFolderDto[]>('/api/local-folders'),
+  getLocalFolderSettings: () => request<LocalMusicFolderSettingsDto>('/api/local-folders/settings'),
+  updateLocalFolderSettings: (quarantineDir: string) =>
+    request<LocalMusicFolderSettingsDto>('/api/local-folders/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ quarantineDir }),
+    }),
+  reorderLocalFolders: (folderIds: string[]) =>
+    request<LocalMusicFolderDto[]>('/api/local-folders/priority', {
+      method: 'PUT',
+      body: JSON.stringify({ folderIds }),
+    }),
   addLocalFolder: (body: CreateLocalMusicFolderInput) =>
     request<{ folder: LocalMusicFolderDto; scanResult?: LocalMusicScanResultDto }>(
       '/api/local-folders',

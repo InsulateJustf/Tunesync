@@ -216,6 +216,7 @@ export const localMusicFolders = sqliteTable('local_music_folders', {
   userId: text('user_id').notNull().default('default'),
   name: text('name').notNull(),
   folderPath: text('folder_path').notNull(),
+  priorityOrder: integer('priority_order').notNull().default(0),
   trackCount: integer('track_count').notNull().default(0),
   losslessCount: integer('lossless_count').notNull().default(0),
   totalSizeBytes: integer('total_size_bytes').notNull().default(0),
@@ -244,6 +245,12 @@ export const localMusicTracks = sqliteTable('local_music_tracks', {
   sampleRateHz: integer('sample_rate_hz'),
   bitDepth: integer('bit_depth'),
   bitrateKbps: integer('bitrate_kbps'),
+  contentSha256: text('content_sha256'),
+  albumArtist: text('album_artist'),
+  trackNumber: integer('track_number'),
+  discNumber: integer('disc_number'),
+  hasEmbeddedTags: integer('has_embedded_tags', { mode: 'boolean' }).notNull().default(false),
+  tagSchemaVersion: integer('tag_schema_version').notNull().default(0),
   updatedAt: integer('updated_at').notNull(),
 });
 

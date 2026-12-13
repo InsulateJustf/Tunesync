@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { desc, eq } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import type {
   CanonicalTrack,
   CreateLocalMusicFolderInput,
   LocalFolderMatchItemDto,
   LocalMusicFolderDto,
+  LocalMusicFolderSettingsDto,
   LocalMusicFolderTracksQuery,
   LocalMusicFolderTracksResponseDto,
   LocalMusicScanResultDto,
@@ -16,12 +17,15 @@ import type {
   ParsedTransferTrack,
 } from '@tunesync/shared';
 import {
+  appSettings,
+  decryptJson,
+  encryptJson,
   localMusicFolders,
   localMusicTracks,
   type DbContext,
 } from '../db/index.js';
 import type { AdapterRegistry } from '../adapters/index.js';
-import { readAudioFileTags, SUPPORTED_AUDIO_EXTENSIONS } from './audio-tags.js';
+import { readAudioFileTags, SUPPORTED_AUDIO_EXTENSIONS, TAG_SCHEMA_VERSION } from './audio-tags.js';
 import { classifyTrackByRules } from './classifier/rules.js';
 import { artistSimilarity, titleSimilarity } from './matcher.js';
 import type { SyncService } from './sync-engine.js';
@@ -48,7 +52,60 @@ const SKIP_DIR_NAMES = new Set([
   'System Volume Information',
 ]);
 
-const MAX_SCAN_FILES = 25_000;
+const DEFAULT_MAX_SCAN_FILES = 25_000;
+const QUARANTINE_SETTINGS_KEY = 'local_folder_quarantine_dir';
+
+function resolvePathWithMissingDescendants(candidate: string): string {
+  let existingPath = path.resolve(candidate);
+  const missingParts: string[] = [];
+  while (true) {
+    try {
+      fs.lstatSync(existingPath);
+      break;
+    } catch (err) {
+      const code = getErrorCode(err);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw new LocalFolderError(`无法校验目录路径：${candidate}`, 400);
+      }
+      const parent = path.dirname(existingPath);
+      if (parent === existingPath) throw new LocalFolderError(`无法校验目录路径：${candidate}`, 400);
+      missingParts.unshift(path.basename(existingPath));
+      existingPath = parent;
+    }
+  }
+  let resolved: string;
+  try {
+    resolved = fs.realpathSync(existingPath);
+  } catch {
+    throw new LocalFolderError(`无法解析目录路径：${candidate}`, 400);
+  }
+  for (const part of missingParts) resolved = path.join(resolved, part);
+  return path.normalize(resolved);
+}
+
+function isWithinPath(parent: string, candidate: string): boolean {
+  const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+  const canonicalParent = caseInsensitive ? parent.toLowerCase() : parent;
+  const canonicalCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const relative = path.relative(canonicalParent, canonicalCandidate);
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+}
+
+function pathsOverlap(left: string, right: string): boolean {
+  return isWithinPath(left, right) || isWithinPath(right, left);
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
+  return typeof error.code === 'string' ? error.code : undefined;
+}
+
+function getMaxScanFiles(): number {
+  const raw = process.env.LOCAL_FOLDER_MAX_SCAN_FILES?.trim();
+  if (raw === undefined || !/^\d+$/.test(raw)) return DEFAULT_MAX_SCAN_FILES;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : DEFAULT_MAX_SCAN_FILES;
+}
 
 function safeParseArtists(json: string): string[] {
   try {
@@ -102,6 +159,7 @@ export class LocalMusicFolderService {
       id: row.id,
       name: row.name,
       folderPath: row.folderPath,
+      priorityOrder: row.priorityOrder,
       trackCount: row.trackCount,
       losslessCount: row.losslessCount,
       totalSizeBytes: row.totalSizeBytes,
@@ -126,6 +184,11 @@ export class LocalMusicFolderService {
       fileSizeBytes: row.fileSizeBytes,
       title: row.title,
       artists: safeParseArtists(row.artistsJson),
+      albumArtist: row.albumArtist ?? null,
+      trackNumber: row.trackNumber ?? null,
+      discNumber: row.discNumber ?? null,
+      hasEmbeddedTags: Boolean(row.hasEmbeddedTags),
+      contentSha256: row.contentSha256 ?? null,
       album: row.album ?? null,
       year: row.year ?? null,
       durationMs: row.durationMs ?? null,
@@ -141,7 +204,7 @@ export class LocalMusicFolderService {
     const rows = this.ctx.db
       .select()
       .from(localMusicFolders)
-      .orderBy(desc(localMusicFolders.createdAt))
+      .orderBy(asc(localMusicFolders.priorityOrder), asc(localMusicFolders.createdAt), asc(localMusicFolders.id))
       .all();
     return rows.map((r) => this.toFolderDto(r));
   }
@@ -157,6 +220,16 @@ export class LocalMusicFolderService {
     if (!stat.isDirectory()) {
       throw new LocalFolderError(`路径不是文件夹：${resolvedPath}`, 400);
     }
+    const quarantineDir = this.readQuarantineDir();
+    if (
+      quarantineDir &&
+      pathsOverlap(
+        fs.realpathSync(resolvedPath),
+        resolvePathWithMissingDescendants(quarantineDir),
+      )
+    ) {
+      throw new LocalFolderError('本地音乐目录不能与隔离目录重叠', 400);
+    }
 
     const existing = this.ctx.db
       .select()
@@ -169,6 +242,12 @@ export class LocalMusicFolderService {
 
     const id = `lfold_${crypto.randomBytes(6).toString('hex')}`;
     const name = input.name?.trim() || path.basename(resolvedPath) || resolvedPath;
+    const maxPriority =
+      this.ctx.db
+        .select({ priorityOrder: localMusicFolders.priorityOrder })
+        .from(localMusicFolders)
+        .orderBy(desc(localMusicFolders.priorityOrder))
+        .get()?.priorityOrder ?? -1;
     const now = Date.now();
 
     this.ctx.db
@@ -177,6 +256,7 @@ export class LocalMusicFolderService {
         id,
         name,
         folderPath: resolvedPath,
+        priorityOrder: maxPriority + 1,
         trackCount: 0,
         losslessCount: 0,
         totalSizeBytes: 0,
@@ -198,6 +278,104 @@ export class LocalMusicFolderService {
       .get();
     if (!row) throw new LocalFolderError('创建本地音乐目录失败', 500);
     return { folder: this.toFolderDto(row) };
+  }
+
+  getFolderSettings(): LocalMusicFolderSettingsDto {
+    return { quarantineDir: this.readQuarantineDir() };
+  }
+
+  setQuarantineDir(inputPath: string): LocalMusicFolderSettingsDto {
+    const candidate = path.resolve(inputPath.trim());
+    this.assertQuarantineDoesNotOverlap(candidate);
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+    } catch (err) {
+      throw new LocalFolderError(`无法创建隔离目录：${err instanceof Error ? err.message : String(err)}`, 400);
+    }
+
+    let canonicalPath: string;
+    try {
+      canonicalPath = fs.realpathSync(candidate);
+      if (!fs.statSync(canonicalPath).isDirectory()) throw new Error('Not a directory');
+      this.assertQuarantineDoesNotOverlap(canonicalPath);
+      const probePath = path.join(canonicalPath, `.tunesync-write-test-${crypto.randomBytes(8).toString('hex')}`);
+      const fd = fs.openSync(probePath, 'wx', 0o600);
+      fs.closeSync(fd);
+      fs.unlinkSync(probePath);
+    } catch (err) {
+      if (err instanceof LocalFolderError) throw err;
+      throw new LocalFolderError(`隔离目录不可写或路径无效：${err instanceof Error ? err.message : String(err)}`, 400);
+    }
+
+    const valueEncrypted = encryptJson({ quarantineDir: canonicalPath }, this.ctx.dataDir);
+    const updatedAt = Date.now();
+    this.ctx.db
+      .insert(appSettings)
+      .values({ key: QUARANTINE_SETTINGS_KEY, valueEncrypted, updatedAt })
+      .onConflictDoUpdate({
+        target: appSettings.key,
+        set: { valueEncrypted, updatedAt },
+      })
+      .run();
+    return { quarantineDir: canonicalPath };
+  }
+
+  reorderFolders(folderIds: string[]): LocalMusicFolderDto[] {
+    const currentIds = this.ctx.db
+      .select({ id: localMusicFolders.id })
+      .from(localMusicFolders)
+      .all()
+      .map((row) => row.id);
+    const requested = new Set(folderIds);
+    if (
+      requested.size !== folderIds.length ||
+      requested.size !== currentIds.length ||
+      currentIds.some((id) => !requested.has(id))
+    ) {
+      throw new LocalFolderError('目录优先级必须包含每个已注册目录且不能重复', 400);
+    }
+    this.ctx.sqlite.transaction(() => {
+      folderIds.forEach((folderId, priorityOrder) => {
+        this.ctx.db
+          .update(localMusicFolders)
+          .set({ priorityOrder })
+          .where(eq(localMusicFolders.id, folderId))
+          .run();
+      });
+    })();
+    return this.listFolders();
+  }
+
+  private readQuarantineDir(): string | null {
+    const row = this.ctx.db
+      .select()
+      .from(appSettings)
+      .where(eq(appSettings.key, QUARANTINE_SETTINGS_KEY))
+      .get();
+    if (!row) return null;
+    try {
+      const value = decryptJson<unknown>(row.valueEncrypted, this.ctx.dataDir);
+      if (value && typeof value === 'object' && 'quarantineDir' in value && typeof value.quarantineDir === 'string') {
+        return value.quarantineDir;
+      }
+    } catch {
+      throw new LocalFolderError('隔离目录设置无法读取', 500);
+    }
+    throw new LocalFolderError('隔离目录设置无效', 500);
+  }
+
+  private assertQuarantineDoesNotOverlap(quarantinePath: string): void {
+    const candidate = resolvePathWithMissingDescendants(quarantinePath);
+    const folders = this.ctx.db
+      .select({ folderPath: localMusicFolders.folderPath })
+      .from(localMusicFolders)
+      .all();
+    for (const folder of folders) {
+      const registeredPath = resolvePathWithMissingDescendants(folder.folderPath);
+      if (pathsOverlap(candidate, registeredPath)) {
+        throw new LocalFolderError('隔离目录不能与任何已注册本地音乐目录重叠', 400);
+      }
+    }
   }
 
   deleteFolder(id: string): boolean {
@@ -226,6 +404,7 @@ export class LocalMusicFolderService {
 
     const startMs = Date.now();
     const warnings: string[] = [];
+    const maxScanFiles = getMaxScanFiles();
 
     // Load existing index for fast incremental scanning
     const existingRows = this.ctx.db
@@ -234,141 +413,192 @@ export class LocalMusicFolderService {
       .where(eq(localMusicTracks.folderId, id))
       .all();
     const existingByRel = new Map<string, typeof localMusicTracks.$inferSelect>();
-    for (const row of existingRows) {
-      existingByRel.set(row.relativePath, row);
-    }
+    for (const row of existingRows) existingByRel.set(row.relativePath, row);
 
-    const discoveredFiles: Array<{
-      absPath: string;
-      relPath: string;
-      fileName: string;
-      size: number;
-      mtimeMs: number;
-    }> = [];
+    const discoveredRelSet = new Set<string>();
     const visitedRealDirs = new Set<string>();
+    const quarantineDir = this.readQuarantineDir();
+    const quarantineRealPath = quarantineDir ? resolvePathWithMissingDescendants(quarantineDir) : null;
+    const toUpsert: Array<typeof localMusicTracks.$inferInsert> = [];
+    let scannedFiles = 0;
+    let addedOrUpdated = 0;
+    let skippedUnchanged = 0;
+    let truncated = false;
+    let traversalIncomplete = false;
+    let traversalItemsSinceYield = 0;
+    const now = Date.now();
 
-    const walk = (dir: string) => {
-      if (discoveredFiles.length >= MAX_SCAN_FILES) return;
+    const yieldToEventLoop = async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setImmediate(resolve);
+      await promise;
+    };
+
+    const yieldEveryHundredItems = async () => {
+      traversalItemsSinceYield += 1;
+      if (traversalItemsSinceYield % 100 === 0) await yieldToEventLoop();
+    };
+
+    const flushUpserts = async () => {
+      if (toUpsert.length === 0) return;
+      const batch = toUpsert.splice(0, toUpsert.length);
+      this.ctx.sqlite.transaction(() => {
+        for (const item of batch) {
+          this.ctx.db
+            .insert(localMusicTracks)
+            .values(item)
+            .onConflictDoUpdate({
+              target: [localMusicTracks.folderId, localMusicTracks.relativePath],
+              set: {
+                fileName: item.fileName,
+                format: item.format,
+                lossless: item.lossless,
+                fileSizeBytes: item.fileSizeBytes,
+                modifiedAtMs: item.modifiedAtMs,
+                title: item.title,
+                artistsJson: item.artistsJson,
+                album: item.album,
+                year: item.year,
+                durationMs: item.durationMs,
+                isrc: item.isrc,
+                contentSha256: item.contentSha256,
+                albumArtist: item.albumArtist,
+                trackNumber: item.trackNumber,
+                discNumber: item.discNumber,
+                hasEmbeddedTags: item.hasEmbeddedTags,
+                tagSchemaVersion: item.tagSchemaVersion,
+                sampleRateHz: item.sampleRateHz,
+                bitDepth: item.bitDepth,
+                bitrateKbps: item.bitrateKbps,
+                updatedAt: item.updatedAt,
+              },
+            })
+            .run();
+        }
+      })();
+      await yieldToEventLoop();
+    };
+
+    const walk = async (dir: string): Promise<void> => {
       let realDir: string;
       try {
-        realDir = fs.realpathSync(dir);
+        realDir = await fs.promises.realpath(dir);
       } catch {
+        traversalIncomplete = true;
+        warnings.push(`跳过无法解析的目录 ${dir}`);
         return;
       }
       if (visitedRealDirs.has(realDir)) return;
+      if (quarantineRealPath && isWithinPath(quarantineRealPath, realDir)) return;
       visitedRealDirs.add(realDir);
 
-      let entries: fs.Dirent[];
+      let directory: fs.Dir;
       try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
+        directory = await fs.promises.opendir(dir);
       } catch (err) {
+        traversalIncomplete = true;
         warnings.push(`跳过无权限目录 ${dir}: ${err instanceof Error ? err.message : String(err)}`);
         return;
       }
 
-      for (const entry of entries) {
-        if (discoveredFiles.length >= MAX_SCAN_FILES) break;
-        if (entry.name.startsWith('.') || SKIP_DIR_NAMES.has(entry.name)) continue;
-        const fullPath = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-          walk(fullPath);
-        } else if (entry.isFile()) {
-          const ext = path.extname(entry.name).toLowerCase();
-          if (!SUPPORTED_AUDIO_EXTENSIONS.has(ext)) continue;
-          try {
-            const st = fs.statSync(fullPath);
-            discoveredFiles.push({
-              absPath: fullPath,
-              relPath: path.relative(folderRow.folderPath, fullPath),
-              fileName: entry.name,
-              size: st.size,
-              mtimeMs: Math.round(st.mtimeMs),
-            });
-          } catch {
-            // ignore unreadable file
+      for await (const entry of directory) {
+        if (truncated) break;
+          if (entry.name.startsWith('.') || SKIP_DIR_NAMES.has(entry.name)) {
+            await yieldEveryHundredItems();
+            continue;
           }
+          const fullPath = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await walk(fullPath);
+          } else if (entry.isFile()) {
+            const ext = path.extname(entry.name).toLowerCase();
+            if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
+              let stat: fs.Stats;
+              try {
+                stat = await fs.promises.stat(fullPath);
+              } catch (err) {
+                const code = getErrorCode(err);
+                if (code !== 'ENOENT' && code !== 'ENOTDIR') traversalIncomplete = true;
+                await yieldEveryHundredItems();
+                continue;
+              }
+              if (maxScanFiles > 0 && scannedFiles >= maxScanFiles) {
+                truncated = true;
+                break;
+              }
+              const relPath = path.relative(folderRow.folderPath, fullPath);
+              const size = stat.size;
+              const mtimeMs = Math.round(stat.mtimeMs);
+              discoveredRelSet.add(relPath);
+              scannedFiles += 1;
+              const previous = existingByRel.get(relPath);
+              if (
+                previous &&
+                previous.fileSizeBytes === size &&
+                previous.modifiedAtMs === mtimeMs &&
+                previous.tagSchemaVersion >= TAG_SCHEMA_VERSION
+              ) {
+                skippedUnchanged += 1;
+              } else {
+                await yieldEveryHundredItems();
+                const tags = readAudioFileTags(fullPath, relPath);
+                toUpsert.push({
+                  id: previous?.id ?? `ltrk_${crypto.randomBytes(7).toString('hex')}`,
+                  folderId: id,
+                  relativePath: relPath,
+                  fileName: entry.name,
+                  format: tags.format,
+                  lossless: tags.lossless,
+                  fileSizeBytes: size,
+                  modifiedAtMs: mtimeMs,
+                  title: tags.title,
+                  artistsJson: JSON.stringify(tags.artists),
+                  album: tags.album,
+                  year: tags.year,
+                  durationMs: tags.durationMs,
+                  isrc: tags.isrc,
+                  contentSha256:
+                    previous && previous.fileSizeBytes === size && previous.modifiedAtMs === mtimeMs
+                      ? previous.contentSha256
+                      : null,
+                  albumArtist: tags.albumArtist,
+                  trackNumber: tags.trackNumber,
+                  discNumber: tags.discNumber,
+                  hasEmbeddedTags: tags.hasEmbeddedTags,
+                  tagSchemaVersion: TAG_SCHEMA_VERSION,
+                  sampleRateHz: tags.sampleRateHz,
+                  bitDepth: tags.bitDepth,
+                  bitrateKbps: tags.bitrateKbps,
+                  updatedAt: now,
+                });
+                addedOrUpdated += 1;
+                if (toUpsert.length >= 500) await flushUpserts();
+              }
+            }
+          }
+          await yieldEveryHundredItems();
         }
-      }
     };
 
-    walk(folderRow.folderPath);
-
-    const discoveredRelSet = new Set<string>();
-    let addedOrUpdated = 0;
-    let skippedUnchanged = 0;
-    const now = Date.now();
-
-    const toUpsert: Array<typeof localMusicTracks.$inferInsert> = [];
-    for (const file of discoveredFiles) {
-      discoveredRelSet.add(file.relPath);
-      const prev = existingByRel.get(file.relPath);
-      if (prev && prev.fileSizeBytes === file.size && prev.modifiedAtMs === file.mtimeMs) {
-        skippedUnchanged += 1;
-        continue;
-      }
-      const tags = readAudioFileTags(file.absPath, file.relPath);
-      toUpsert.push({
-        id: prev?.id ?? `ltrk_${crypto.randomBytes(7).toString('hex')}`,
-        folderId: id,
-        relativePath: file.relPath,
-        fileName: file.fileName,
-        format: tags.format,
-        lossless: tags.lossless,
-        fileSizeBytes: file.size,
-        modifiedAtMs: file.mtimeMs,
-        title: tags.title,
-        artistsJson: JSON.stringify(tags.artists),
-        album: tags.album,
-        year: tags.year,
-        durationMs: tags.durationMs,
-        isrc: tags.isrc,
-        sampleRateHz: tags.sampleRateHz,
-        bitDepth: tags.bitDepth,
-        bitrateKbps: tags.bitrateKbps,
-        updatedAt: now,
-      });
-      addedOrUpdated += 1;
+    await walk(folderRow.folderPath);
+    await flushUpserts();
+    if (truncated) {
+      warnings.push(`扫描超过单目录上限 ${maxScanFiles} 首曲目，已截断；未访问曲目索引已保留。`);
     }
 
-    const toRemoveIds: string[] = [];
-    for (const prev of existingRows) {
-      if (!discoveredRelSet.has(prev.relativePath)) {
-        toRemoveIds.push(prev.id);
-      }
+    const toRemoveIds = truncated || traversalIncomplete
+      ? []
+      : existingRows.filter((row) => !discoveredRelSet.has(row.relativePath)).map((row) => row.id);
+    for (let offset = 0; offset < toRemoveIds.length; offset += 500) {
+      const batch = toRemoveIds.slice(offset, offset + 500);
+      this.ctx.sqlite.transaction(() => {
+        for (const removedId of batch) {
+          this.ctx.db.delete(localMusicTracks).where(eq(localMusicTracks.id, removedId)).run();
+        }
+      })();
+      await yieldToEventLoop();
     }
 
-    const commitTx = this.ctx.sqlite.transaction(() => {
-      for (const delId of toRemoveIds) {
-        this.ctx.db.delete(localMusicTracks).where(eq(localMusicTracks.id, delId)).run();
-      }
-      for (const item of toUpsert) {
-        this.ctx.db
-          .insert(localMusicTracks)
-          .values(item)
-          .onConflictDoUpdate({
-            target: [localMusicTracks.folderId, localMusicTracks.relativePath],
-            set: {
-              fileName: item.fileName,
-              format: item.format,
-              lossless: item.lossless,
-              fileSizeBytes: item.fileSizeBytes,
-              modifiedAtMs: item.modifiedAtMs,
-              title: item.title,
-              artistsJson: item.artistsJson,
-              album: item.album,
-              year: item.year,
-              durationMs: item.durationMs,
-              isrc: item.isrc,
-              sampleRateHz: item.sampleRateHz,
-              bitDepth: item.bitDepth,
-              bitrateKbps: item.bitrateKbps,
-              updatedAt: item.updatedAt,
-            },
-          })
-          .run();
-      }
-    });
-    commitTx();
 
     // Recompute folder totals
     const allNow = this.ctx.db
@@ -405,11 +635,13 @@ export class LocalMusicFolderService {
 
     return {
       folder: this.toFolderDto(updatedFolderRow),
-      scannedFiles: discoveredFiles.length,
+      scannedFiles,
       addedOrUpdated,
       skippedUnchanged,
       removedMissing: toRemoveIds.length,
       durationMs,
+      truncated,
+      maxScanFiles,
       warnings,
     };
   }
