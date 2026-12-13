@@ -64,12 +64,13 @@ function renderTemplate(template: string, track: LocalMusicTrackDto, extension: 
   for (const [key, value] of Object.entries(values)) {
     if (value) continue;
     renderedTemplate = renderedTemplate.replace(
-      new RegExp(`([\\s_-]*)<${key}>([\\s_-]*)`, 'g'),
+      new RegExp(`([\\s._-]*)<${key}>([\\s._-]*)`, 'g'),
       (_match, before: string, after: string) => {
         if (!before || !after) return '';
         return before.includes('-') || after.includes('-') ? ' - '
           : before.includes('_') || after.includes('_') ? '_'
-            : ' ';
+            : before.includes('.') || after.includes('.') ? '.'
+              : ' ';
       },
     );
   }
@@ -83,6 +84,18 @@ function renderTemplate(template: string, track: LocalMusicTrackDto, extension: 
   const extensionLength = Array.from(safeExtension).length;
   segments[segments.length - 1] = `${truncateSegment(segments[segments.length - 1]!, 180 - extensionLength).replace(/[. ]+$/g, '')}${safeExtension}`;
   return segments.join(path.sep);
+}
+
+function samePhysicalEntry(leftPath: string, rightPath: string): boolean {
+  if (path.basename(leftPath) !== path.basename(rightPath)) return false;
+  try {
+    const leftParent = fs.statSync(path.dirname(leftPath), { bigint: true });
+    const rightParent = fs.statSync(path.dirname(rightPath), { bigint: true });
+    return leftParent.isDirectory() && rightParent.isDirectory() &&
+      leftParent.dev === rightParent.dev && leftParent.ino === rightParent.ino;
+  } catch {
+    return false;
+  }
 }
 
 function findExistingCaseInsensitive(candidatePath: string, directoryEntries: Map<string, string[]>): string | null {
@@ -209,9 +222,9 @@ export class LocalFolderOrganizeService {
       let existing = findExistingCaseInsensitive(targetPath, directoryEntries);
       const existingKey = existing ? pathKey(existing) : null;
       const movableOwner = existingKey ? scheduledSources.get(existingKey) : undefined;
-      const selfCaseRename = existing !== null && path.resolve(existing) === path.resolve(candidate.item.sourcePath);
+      const selfCaseRename = existing !== null && samePhysicalEntry(existing, candidate.item.sourcePath);
       const movableOwnerOwnsEntry = existing !== null && movableOwner !== undefined &&
-        path.resolve(existing) === path.resolve(movableOwner.item.sourcePath);
+        samePhysicalEntry(existing, movableOwner.item.sourcePath);
       const duplicateTarget = targetOwners.has(pathKey(targetPath));
       if (!duplicateTarget && (!existing || selfCaseRename || (movableOwnerOwnsEntry && movableOwner.item.status === 'READY'))) {
         candidate.item.targetPath = targetPath;
@@ -263,12 +276,24 @@ export class LocalFolderOrganizeService {
       }
     }
 
+    const targetFolderRegistered = targetRootPath !== null && folders.some((folder) => {
+      try {
+        const targetStat = fs.statSync(targetRootPath, { bigint: true });
+        const folderStat = fs.statSync(folder.folderPath, { bigint: true });
+        return targetStat.isDirectory() && folderStat.isDirectory() &&
+          targetStat.dev === folderStat.dev && targetStat.ino === folderStat.ino;
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+        throw new LocalFolderError(`Cannot inspect target directory: ${folder.folderPath}`, 400);
+      }
+    });
     const result: LocalFolderOrganizePreviewResultDto = {
       locationMode: input.locationMode,
       transferMode: 'MOVE',
       template: input.template,
       targetRootPath,
-      targetFolderRegistered: targetRootPath !== null && folders.some((folder) => pathKey(folder.folderPath) === pathKey(targetRootPath)),
+      targetFolderRegistered,
       items: candidates.map((candidate) => candidate.item),
       warnings: [],
     };

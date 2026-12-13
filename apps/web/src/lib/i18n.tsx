@@ -1200,6 +1200,11 @@ export function localizeAlertMessage(
         text = text.replaceAll(english, EXACT_ALERT_TRANSLATIONS_ZH[english]!);
       }
     }
+    text = text
+      .replace(/Sidecar transfer did not complete [(]([^)]+)[)]: ([^]*?)(?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
+        '伴随文件移动未完成（$1）：$2')
+      .replace(/Sidecar transfer failed: ([^]*?) [(]([^)]+)[)][.](?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
+        '伴随文件移动失败：$1（$2）。');
     return text
       .replace(/Unsupported template variable: <([^>]+)>/g, '不支持的模板变量：<$1>')
       .replace(/Cannot inspect target directory: (.+)/g, '无法检查目标目录：$1')
