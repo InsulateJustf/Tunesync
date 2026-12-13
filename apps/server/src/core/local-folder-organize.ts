@@ -36,11 +36,12 @@ function truncateSegment(value: string, maxLength = 180): string {
 }
 
 function cleanSegment(value: string): string {
-  return truncateSegment(value
+  const cleaned = truncateSegment(value
     .replace(/[\u0000-\u001f<>:"\/\\|?*]/g, '')
     .replace(/\s+/g, ' ')
-    .replace(/^[\s._]+|[\s._]+$/g, '')
+    .trim()
     .replace(/[. ]+$/g, ''));
+  return cleaned === '.' || cleaned === '..' ? '' : cleaned;
 }
 
 function renderTemplate(template: string, track: LocalMusicTrackDto, extension: string): string {
@@ -209,8 +210,10 @@ export class LocalFolderOrganizeService {
       const existingKey = existing ? pathKey(existing) : null;
       const movableOwner = existingKey ? scheduledSources.get(existingKey) : undefined;
       const selfCaseRename = existing !== null && path.resolve(existing) === path.resolve(candidate.item.sourcePath);
+      const movableOwnerOwnsEntry = existing !== null && movableOwner !== undefined &&
+        path.resolve(existing) === path.resolve(movableOwner.item.sourcePath);
       const duplicateTarget = targetOwners.has(pathKey(targetPath));
-      if (!duplicateTarget && (!existing || selfCaseRename || (movableOwner && movableOwner.item.status === 'READY'))) {
+      if (!duplicateTarget && (!existing || selfCaseRename || (movableOwnerOwnsEntry && movableOwner.item.status === 'READY'))) {
         candidate.item.targetPath = targetPath;
         targetOwners.add(pathKey(targetPath));
         return;

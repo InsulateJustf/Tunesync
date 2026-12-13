@@ -294,6 +294,9 @@ describe('local folder organize HTTP API', () => {
     }));
     fs.writeFileSync(path.join(musicRoot, 'long.flac'), taggedFlac('L'.repeat(240)));
     fs.writeFileSync(path.join(musicRoot, 'optional.flac'), taggedFlac('-Intro-', { YEAR: '' }));
+    fs.writeFileSync(path.join(musicRoot, 'underscore.flac'), taggedFlac('_Intro_'));
+    fs.writeFileSync(path.join(musicRoot, 'leading-dot.flac'), taggedFlac('.Hidden'));
+    fs.writeFileSync(path.join(musicRoot, 'dot-only.flac'), taggedFlac('..'));
     const bundle = await buildServer({ dataDir });
     bundles.push(bundle);
     const folderId = await registerFolder(bundle, musicRoot);
@@ -314,6 +317,13 @@ describe('local folder organize HTTP API', () => {
     });
     expect(optionalPreview.items.find((item) => item.sourcePath.endsWith('optional.flac'))?.targetPath)
       .toBe(path.join(musicRoot, 'Artist - -Intro-.flac'));
+    const punctuationPreview = await previewOrganize(bundle, { folderIds: [folderId], template: '<Title>' });
+    expect(punctuationPreview.items.find((item) => item.sourcePath.endsWith('underscore.flac'))?.targetPath)
+      .toBe(path.join(musicRoot, '_Intro_.flac'));
+    expect(punctuationPreview.items.find((item) => item.sourcePath.endsWith('leading-dot.flac'))?.targetPath)
+      .toBe(path.join(musicRoot, '.Hidden.flac'));
+    expect(punctuationPreview.items.find((item) => item.sourcePath.endsWith('dot-only.flac'))?.targetPath)
+      .toBe(path.join(musicRoot, '.flac'));
 
     const occupiedLongTarget = path.join(musicRoot, `${'L'.repeat(176)}.flac`);
     fs.mkdirSync(occupiedLongTarget);
@@ -518,6 +528,41 @@ describe('local folder organize HTTP API', () => {
     expect(restore.statusCode).toBe(200);
     expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
     expect(fs.existsSync(path.join(musicRoot, stagedPath!))).toBe(false);
+  });
+
+  it('does not stage a replacement that appears after Restore admission', async () => {
+    const dataDir = tempDir('tunesync-organize-stage-identity-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const sourcePath = path.join(musicRoot, 'song.flac');
+    const targetPath = path.join(musicRoot, 'Song.flac');
+    const audioBytes = taggedFlac('Song');
+    const replacementBytes = Buffer.from('replacement during restore planning');
+    fs.writeFileSync(sourcePath, audioBytes);
+    let restoreStarted = false;
+    let targetIdentityReads = 0;
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      lstatBigintSync: (filePath) => {
+        const identity = fs.lstatSync(filePath, { bigint: true });
+        if (restoreStarted && path.resolve(String(filePath)) === targetPath && ++targetIdentityReads === 2) {
+          fs.unlinkSync(targetPath);
+          fs.writeFileSync(targetPath, replacementBytes);
+        }
+        return identity;
+      },
+    };
+    const bundle = await buildServer({ dataDir, fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<Title>' };
+    const preview = await previewOrganize(bundle, options);
+    const mutation = await executeReadyItems(bundle, preview, options);
+    restoreStarted = true;
+
+    const restore = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(restore.statusCode).toBe(200);
+    expect(fs.readFileSync(targetPath)).toEqual(replacementBytes);
+    expect(fs.readdirSync(musicRoot).some((name) => name.startsWith('.tunesync.stage.'))).toBe(false);
   });
 
   it('does not overwrite a newer file at the original path during Restore', async () => {
