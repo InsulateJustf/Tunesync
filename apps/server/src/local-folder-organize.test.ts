@@ -505,7 +505,7 @@ describe('local folder organize HTTP API', () => {
     fs.writeFileSync(sourcePath, audioBytes);
     const fileSystem: Partial<LocalFileSystemAdapter> = {
       linkSync: (source, target) => {
-        if (path.resolve(target) === targetPath) throw Object.assign(new Error('injected publish failure'), { code: 'EIO' });
+        if (path.resolve(String(target)) === targetPath) throw Object.assign(new Error('injected publish failure'), { code: 'EIO' });
         fs.linkSync(source, target);
       },
     };
