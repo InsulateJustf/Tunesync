@@ -67,6 +67,8 @@ import type {
   LibraryFiltersDto,
   LibraryListResponseDto,
   LocalBackupFileDto,
+  LocalFolderDedupScanInput,
+  LocalFolderDedupScanResultDto,
   LocalMusicFolderDto,
   LocalMusicFolderSettingsDto,
   LocalMusicFolderTracksResponseDto,
@@ -1463,6 +1465,11 @@ export const api = {
   scanLocalFolder: (id: string) =>
     requestAsync<LocalMusicScanResultDto>(`/api/local-folders/${encodeURIComponent(id)}/scan`, {
       method: 'POST',
+    }),
+  scanLocalFolderDedup: (body: LocalFolderDedupScanInput) =>
+    requestAsync<LocalFolderDedupScanResultDto>('/api/local-folders/dedup/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   getLocalFolderTracks: (
     id: string,

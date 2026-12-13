@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  HardDrive,
   Loader2,
   Music2,
   Pause,
@@ -55,6 +56,7 @@ interface Props {
   isPlaying: boolean;
   onPlayPreview: (track: LibraryTrackDto) => void;
   onNotify: (msg: string, isError?: boolean) => void;
+  onOpenLocalDedup: () => void;
   onLibraryChanged?: () => Promise<void> | void;
 }
 
@@ -100,6 +102,7 @@ export function LibraryAuditPanel({
   isPlaying,
   onPlayPreview,
   onNotify,
+  onOpenLocalDedup,
   onLibraryChanged,
 }: Props) {
   const { t, isEn } = useI18n();
@@ -508,6 +511,10 @@ export function LibraryAuditPanel({
           />
 
           <div className="flex items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={onOpenLocalDedup}>
+              <HardDrive className="size-3.5" aria-hidden="true" />
+              {t('library.audit.openLocalDedup')}
+            </Button>
             {scope === 'live_playlist' ? (
               <Button
                 variant="primary"

@@ -311,10 +311,12 @@ export function LibraryPage({
   accounts = [],
   rules = [],
   onNotify,
+  onOpenLocalDedup,
 }: {
   accounts?: PlatformAccountDto[];
   rules?: SyncRuleDto[];
   onNotify: (msg: string, isError?: boolean) => void;
+  onOpenLocalDedup: () => void;
 }) {
   const { t, isEn } = useI18n();
 
@@ -1599,6 +1601,7 @@ export function LibraryPage({
             isPlaying={isPlaying}
             onPlayPreview={(tr) => void handlePreviewTrack(tr)}
             onNotify={onNotify}
+            onOpenLocalDedup={onOpenLocalDedup}
             onLibraryChanged={handleRefreshAll}
           />
         </div>
