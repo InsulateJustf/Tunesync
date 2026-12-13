@@ -279,8 +279,8 @@ export function LocalFolderOrganizeView({
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(280px,1.1fr)]">
-        <section className="space-y-4 rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
+      <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(280px,1.1fr)]">
+        <section className="min-w-0 space-y-4 overflow-hidden rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-zinc-100">
             <FolderOpen className="size-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
             {t('localFolders.organize.foldersLabel')}
@@ -316,7 +316,7 @@ export function LocalFolderOrganizeView({
           )}
         </section>
 
-        <section className="space-y-4 rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
+        <section className="min-w-0 space-y-4 overflow-hidden rounded-xl border border-slate-200 dark:border-zinc-800 p-4">
           <FormField label={t('localFolders.organize.modeLabel')}>
             <Select
               value={form.locationMode}

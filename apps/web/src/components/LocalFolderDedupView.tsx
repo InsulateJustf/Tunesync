@@ -286,14 +286,14 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
         cleanupEmptyDirs,
       });
       setQuarantineOpen(false);
-      setResult(null);
-      setSelections({});
       onNotify(t('localFolders.dedup.quarantineFinished', {
         moved: result.batch.movedCount,
         skipped: result.batch.skippedCount,
         failed: result.batch.failedCount,
       }), result.batch.failedCount > 0);
-      onQuarantined?.({ folderIds: [...selectedFolderIds], trackIds: selectedQuarantine.keeperTrackIds });
+      if (result.batch.movedCount > 0) {
+        onQuarantined?.({ folderIds: [...selectedFolderIds], trackIds: selectedQuarantine.keeperTrackIds });
+      }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {

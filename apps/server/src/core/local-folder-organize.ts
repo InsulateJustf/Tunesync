@@ -39,7 +39,7 @@ function cleanSegment(value: string): string {
   return truncateSegment(value
     .replace(/[\u0000-\u001f<>:"\/\\|?*]/g, '')
     .replace(/\s+/g, ' ')
-    .replace(/^[\s._-]+|[\s._-]+$/g, '')
+    .replace(/^[\s._]+|[\s._]+$/g, '')
     .replace(/[. ]+$/g, ''));
 }
 
@@ -59,14 +59,28 @@ function renderTemplate(template: string, track: LocalMusicTrackDto, extension: 
       throw new LocalFolderError(`Unsupported template variable: <${match[1]}>`, 400);
     }
   }
-  const segments = template.split(/[\\/]+/).flatMap((segment) => {
+  let renderedTemplate = template;
+  for (const [key, value] of Object.entries(values)) {
+    if (value) continue;
+    renderedTemplate = renderedTemplate.replace(
+      new RegExp(`([\\s_-]*)<${key}>([\\s_-]*)`, 'g'),
+      (_match, before: string, after: string) => {
+        if (!before || !after) return '';
+        return before.includes('-') || after.includes('-') ? ' - '
+          : before.includes('_') || after.includes('_') ? '_'
+            : ' ';
+      },
+    );
+  }
+  const segments = renderedTemplate.split(/[\\/]+/).flatMap((segment) => {
     const substituted = segment.replace(/<([^<>]+)>/g, (_placeholder, key: string) => values[key] ?? '');
     const cleaned = cleanSegment(substituted);
     return cleaned ? [cleaned] : [];
   });
   if (segments.length === 0) segments.push('');
-  const extensionLength = Array.from(extension).length;
-  segments[segments.length - 1] = `${truncateSegment(segments[segments.length - 1]!, Math.max(0, 180 - extensionLength))}${extension}`;
+  const safeExtension = truncateSegment(extension, 180);
+  const extensionLength = Array.from(safeExtension).length;
+  segments[segments.length - 1] = `${truncateSegment(segments[segments.length - 1]!, 180 - extensionLength).replace(/[. ]+$/g, '')}${safeExtension}`;
   return segments.join(path.sep);
 }
 
@@ -96,7 +110,12 @@ function findExistingCaseInsensitive(candidatePath: string, directoryEntries: Ma
 
 function withSuffix(filePath: string, suffix: number): string {
   const parsed = path.parse(filePath);
-  return path.join(parsed.dir, `${parsed.name} (${suffix})${parsed.ext}`);
+  const suffixText = ` (${suffix})`;
+  const extension = truncateSegment(parsed.ext, Math.max(0, 180 - Array.from(suffixText).length));
+  const ending = `${suffixText}${extension}`;
+  const available = Math.max(0, 180 - Array.from(ending).length);
+  const base = truncateSegment(parsed.name, available).replace(/[. ]+$/g, '');
+  return path.join(parsed.dir, `${base}${ending}`);
 }
 
 type Candidate = {
@@ -189,7 +208,7 @@ export class LocalFolderOrganizeService {
       let existing = findExistingCaseInsensitive(targetPath, directoryEntries);
       const existingKey = existing ? pathKey(existing) : null;
       const movableOwner = existingKey ? scheduledSources.get(existingKey) : undefined;
-      const selfCaseRename = existingKey === candidate.sourceKey;
+      const selfCaseRename = existing !== null && path.resolve(existing) === path.resolve(candidate.item.sourcePath);
       const duplicateTarget = targetOwners.has(pathKey(targetPath));
       if (!duplicateTarget && (!existing || selfCaseRename || (movableOwner && movableOwner.item.status === 'READY'))) {
         candidate.item.targetPath = targetPath;

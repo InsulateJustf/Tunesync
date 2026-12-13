@@ -66,9 +66,6 @@ function hasPendingSidecars(item: LocalFileOperationItemDto): boolean {
   return item.sidecars.some((sidecar) => sidecar.status === 'MOVED');
 }
 
-function canRestore(item: LocalFileOperationItemDto): boolean {
-  return item.status === 'MOVED' || hasPendingSidecars(item);
-}
 
 function canPurge(item: LocalFileOperationItemDto): boolean {
   return item.status === 'MOVED' || (
@@ -306,7 +303,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                     variant="secondary"
                     size="sm"
                     loading={busy}
-                    disabled={!visibleDetail.items.some(canRestore)}
+                    disabled={!visibleDetail.items.some((item) => item.restoreAvailable)}
                     onClick={() => void handleRestore(visibleDetail.batch.id)}
                   >
                     {!busy && <RotateCcw className="size-3.5" aria-hidden="true" />}
@@ -340,7 +337,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                           <span className="text-xs font-medium text-slate-900 dark:text-zinc-100">{item.folderName}</span>
                         </div>
                         <div className="flex gap-1.5">
-                          {canRestore(item) && (
+                          {item.restoreAvailable && (
                             <Button variant="secondary" size="xs" disabled={busy}                             onClick={() => void handleRestore(visibleDetail.batch.id, item.id)}>
                               <RotateCcw className="size-3" aria-hidden="true" />
                               {t('localFolders.history.restoreItem')}

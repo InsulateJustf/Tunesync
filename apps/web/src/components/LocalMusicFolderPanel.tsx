@@ -424,6 +424,16 @@ export function LocalMusicFolderPanel({
                 </button>
               ))}
           </div>
+          {activeView === 'dedup' && organizeHandoff && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="mb-4"
+              onClick={() => handleViewChange('organize', organizeHandoff)}
+            >
+              {t('localFolders.dedup.continueOrganizingKeepers')}
+            </Button>
+          )}
 
           {activeView === 'dedup' ? (
             <LocalFolderDedupView
@@ -431,7 +441,7 @@ export function LocalMusicFolderPanel({
               onNotify={onNotify}
               onQuarantined={(handoff) => {
                 void loadFolders();
-                handleViewChange('organize', handoff);
+                setOrganizeHandoff(handoff);
               }}
             />
           ) : activeView === 'history' ? (
