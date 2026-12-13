@@ -4,7 +4,7 @@
 
 **Blocked by:** 03: 可逆去重隔离、操作历史、恢复与彻底清除
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 验收标准：
 
