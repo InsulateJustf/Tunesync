@@ -1684,7 +1684,7 @@ export const UpdateLocalMusicFolderSettingsSchema = z.object({
 export type UpdateLocalMusicFolderSettingsInput = z.infer<typeof UpdateLocalMusicFolderSettingsSchema>;
 
 export const ReorderLocalMusicFoldersSchema = z.object({
-  folderIds: z.array(z.string().trim().min(1)).min(1).max(1000),
+  folderIds: z.array(z.string().trim().min(1)).min(1),
 });
 export type ReorderLocalMusicFoldersInput = z.infer<typeof ReorderLocalMusicFoldersSchema>;
 

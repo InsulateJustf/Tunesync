@@ -122,12 +122,14 @@ describe('Web UI i18n Locale Packs', () => {
       localizeRunError,
       localizeAuditMessage,
       localizeHealthMessage,
+      localizeAlertMessage,
     } = (await import(i18nModulePath)) as {
       localizeMatchReason: (raw: string | null | undefined, isEn: boolean) => string;
       localizeEventMessage: (raw: string | null | undefined, isEn: boolean) => string;
       localizeRunError: (raw: string | null | undefined, isEn: boolean) => string;
       localizeAuditMessage: (raw: string | null | undefined, isEn: boolean) => string;
       localizeHealthMessage: (raw: string | null | undefined, isEn: boolean) => string;
+      localizeAlertMessage: (raw: string | null | undefined, isEn: boolean) => string;
     };
 
     const matchNotes = [
@@ -199,5 +201,29 @@ describe('Web UI i18n Locale Packs', () => {
       const en = localizeHealthMessage(msg, true);
       expect(en, `Health msg leaked CJK: ${msg} => ${en}`).not.toMatch(/[\u4e00-\u9fff]/);
     }
+
+    const localFolderErrors = [
+      '本地音乐目录不能与隔离目录重叠',
+      '隔离目录不能与任何已注册本地音乐目录重叠',
+      '目录优先级必须包含每个已注册目录且不能重复',
+      '本地音乐目录正在扫描，无法删除',
+      '本地音乐目录正在扫描，请稍后重试',
+      '隔离目录设置参数无效',
+      '目录优先级参数无效',
+      '隔离目录设置无法读取',
+      '隔离目录设置无效',
+      '跳过无法解析的目录 /music/unresolved',
+      '跳过无法校验的目录 /music/unreadable: EACCES',
+      '跳过无权限目录 /music/private: EACCES',
+    ];
+    for (const message of localFolderErrors) {
+      const en = localizeAlertMessage(message, true);
+      expect(en, `Local folder error leaked CJK: ${message} => ${en}`).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    expect(localizeAlertMessage('无法创建隔离目录：EACCES: permission denied', true)).toBe('Unable to create quarantine directory: EACCES: permission denied');
+    expect(localizeAlertMessage('无法校验目录路径：/music', true)).toBe('Cannot validate directory path: /music');
+    expect(localizeAlertMessage('隔离目录不可写或路径无效：EACCES', true)).toBe('Quarantine directory is not writable or the path is invalid: EACCES');
+    expect(localizeAlertMessage('目录不可访问或已被移除：/music/library', true)).toBe('Local music folder is inaccessible or was removed: /music/library');
+    expect(localizeAlertMessage('扫描超过单目录上限 25000 首曲目，已截断；未访问曲目索引已保留。', true)).toBe('Scan exceeded the per-folder limit of 25000 tracks and was truncated; unvisited track indexes were preserved.');
   });
 });

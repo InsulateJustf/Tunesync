@@ -849,6 +849,23 @@ export function localizeEventMessage(
 }
 
 const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
+  // Local Music Folders
+  '隔离目录设置参数无效': 'Invalid quarantine directory settings',
+  '目录优先级参数无效': 'Invalid local music folder priority settings',
+  '本地音乐目录参数无效': 'Invalid local music folder parameters',
+  '查询本地目录曲目参数无效': 'Invalid local music folder track query parameters',
+  '本地曲库比对参数无效': 'Invalid local music library match parameters',
+  '本地音乐目录不能与隔离目录重叠': 'Local music folders cannot overlap the quarantine directory',
+  '隔离目录不能与任何已注册本地音乐目录重叠': 'The quarantine directory cannot overlap a registered local music folder',
+  '目录优先级必须包含每个已注册目录且不能重复': 'Priority order must include every registered folder exactly once',
+  '该本地音乐目录已添加，可直接点击重新扫描': 'This local music folder is already added; rescan it from the folder list',
+  '创建本地音乐目录失败': 'Failed to create local music folder',
+  '隔离目录设置无法读取': 'Unable to read quarantine directory settings',
+  '隔离目录设置无效': 'Quarantine directory settings are invalid',
+  '本地音乐目录正在扫描，无法删除': 'A local music folder cannot be removed while it is being scanned',
+  '本地音乐目录正在扫描，请稍后重试': 'This local music folder is already being scanned; try again later',
+  '本地音乐目录不存在': 'Local music folder not found',
+
   // Auth & Security
   '请输入访问密码': 'Please enter the access password',
   '登录失败': 'Sign in failed',
@@ -1097,6 +1114,18 @@ export function localizeAlertMessage(
       /登录尝试过于频繁，请在\s*(\d+)\s*分钟后重试/g,
       'Too many login attempts; try again in $1 min',
     )
+    .replace(/无法校验目录路径：(.+)/g, 'Cannot validate directory path: $1')
+    .replace(/无法解析目录路径：(.+)/g, 'Cannot resolve directory path: $1')
+    .replace(/目录不存在：(.+)/g, 'Directory not found: $1')
+    .replace(/路径不是文件夹：(.+)/g, 'Path is not a folder: $1')
+    .replace(/无法创建隔离目录：(.+)/g, 'Unable to create quarantine directory: $1')
+    .replace(/隔离目录不可写或路径无效：(.+)/g, 'Quarantine directory is not writable or the path is invalid: $1')
+    .replace(/目录不可访问或已被移除：(.+)/g, 'Local music folder is inaccessible or was removed: $1')
+    .replace(/跳过无法解析的目录\s+(.+)/g, 'Skipped directory that could not be resolved: $1')
+    .replace(/跳过无法校验的目录\s+(.+):\s*(.+)/g, 'Skipped directory that could not be checked: $1 ($2)')
+    .replace(/跳过无法校验的目录\s+(.+)/g, 'Skipped directory that could not be checked: $1')
+    .replace(/跳过无权限目录\s+(.+):\s*(.+)/g, 'Skipped inaccessible directory: $1 ($2)')
+    .replace(/扫描超过单目录上限\s*(\d+)\s*首曲目，已截断；未访问曲目索引已保留。/g, 'Scan exceeded the per-folder limit of $1 tracks and was truncated; unvisited track indexes were preserved.')
     .replace(/加密口令至少需要\s*(\d+)\s*位字符/g, 'Encryption passphrase must be at least $1 characters')
     .replace(/暂不支持更新平台\s*(\S+)/g, 'Updating platform $1 is not supported')
     .replace(/源账号不存在:\s*(.+)/g, 'Source account not found: $1')

@@ -78,11 +78,16 @@ export function registerLocalFolderRoutes(
 
   app.delete('/api/local-folders/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const deleted = localFolderService.deleteFolder(id);
-    if (!deleted) {
-      return reply.code(404).send({ error: '本地音乐目录不存在' });
+    try {
+      const deleted = localFolderService.deleteFolder(id);
+      if (!deleted) {
+        return reply.code(404).send({ error: '本地音乐目录不存在' });
+      }
+      return { deleted: true, id };
+    } catch (err) {
+      if (err instanceof LocalFolderError) return reply.code(err.statusCode).send({ error: err.message });
+      throw err;
     }
-    return { deleted: true, id };
   });
 
   app.post('/api/local-folders/:id/scan', async (req, reply) => {

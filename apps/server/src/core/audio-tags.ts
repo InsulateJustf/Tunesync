@@ -350,7 +350,7 @@ function parseMp4Atoms(
         const childSize = buf.readUInt32BE(childOffset);
         const childType = buf.subarray(childOffset + 4, childOffset + 8).toString('latin1');
         if (childSize < 8 || childOffset + childSize > payloadEnd) break;
-        if (childType === 'data' && childSize >= 24) {
+        if (childType === 'data' && childSize >= 22) {
           const number = buf.readUInt16BE(childOffset + 18);
           const total = buf.readUInt16BE(childOffset + 20);
           const parsed = parsePositionNumber(total > 0 ? `${number}/${total}` : String(number));

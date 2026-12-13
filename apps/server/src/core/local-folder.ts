@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { asc, desc, eq } from 'drizzle-orm';
 import type {
   CanonicalTrack,
@@ -84,15 +85,78 @@ function resolvePathWithMissingDescendants(candidate: string): string {
 }
 
 function isWithinPath(parent: string, candidate: string): boolean {
-  const caseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
-  const canonicalParent = caseInsensitive ? parent.toLowerCase() : parent;
-  const canonicalCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
-  const relative = path.relative(canonicalParent, canonicalCandidate);
-  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
+  const resolvedParent = path.resolve(parent);
+  const resolvedCandidate = path.resolve(candidate);
+  const parentRoot = path.parse(resolvedParent).root;
+  const candidateRoot = path.parse(resolvedCandidate).root;
+  const rootsMatch = process.platform === 'win32'
+    ? parentRoot.toLowerCase() === candidateRoot.toLowerCase()
+    : parentRoot === candidateRoot;
+  if (!rootsMatch) return false;
+  const parentParts = resolvedParent.slice(parentRoot.length).split(path.sep).filter(Boolean);
+  const candidateParts = resolvedCandidate.slice(candidateRoot.length).split(path.sep).filter(Boolean);
+  return parentParts.length <= candidateParts.length && parentParts.every((part, index) => part === candidateParts[index]);
+}
+
+type DirectoryPathLocation = { dev: bigint; ino: bigint; suffix: string };
+
+function getDirectoryPathLocations(candidate: string): DirectoryPathLocation[] {
+  const target = path.resolve(candidate);
+  const locations: DirectoryPathLocation[] = [];
+  let current = target;
+  while (true) {
+    try {
+      const stat = fs.statSync(current, { bigint: true });
+      if (stat.isDirectory()) {
+        locations.push({ dev: stat.dev, ino: stat.ino, suffix: path.relative(current, target) });
+      }
+    } catch (err) {
+      const code = getErrorCode(err);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return locations;
+}
+
+async function getDirectoryPathLocationsAsync(candidate: string): Promise<DirectoryPathLocation[]> {
+  const target = path.resolve(candidate);
+  const locations: DirectoryPathLocation[] = [];
+  let current = target;
+  while (true) {
+    try {
+      const stat = await fs.promises.stat(current, { bigint: true });
+      if (stat.isDirectory()) {
+        locations.push({ dev: stat.dev, ino: stat.ino, suffix: path.relative(current, target) });
+      }
+    } catch (err) {
+      const code = getErrorCode(err);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return locations;
+}
+
+function pathLocationIsWithin(parent: DirectoryPathLocation[], candidate: DirectoryPathLocation[]): boolean {
+  return parent.some((parentLocation) =>
+    candidate.some((candidateLocation) =>
+      parentLocation.dev === candidateLocation.dev &&
+      parentLocation.ino === candidateLocation.ino &&
+      isWithinPath(parentLocation.suffix, candidateLocation.suffix),
+    ),
+  );
 }
 
 function pathsOverlap(left: string, right: string): boolean {
-  return isWithinPath(left, right) || isWithinPath(right, left);
+  if (isWithinPath(left, right) || isWithinPath(right, left)) return true;
+  const leftLocations = getDirectoryPathLocations(left);
+  const rightLocations = getDirectoryPathLocations(right);
+  return pathLocationIsWithin(leftLocations, rightLocations) || pathLocationIsWithin(rightLocations, leftLocations);
 }
 
 function getErrorCode(error: unknown): string | undefined {
@@ -148,6 +212,8 @@ function sanitizeFileName(name: string, ext: string): string {
 }
 
 export class LocalMusicFolderService {
+  private readonly activeScans = new Set<string>();
+
   constructor(
     private readonly ctx: DbContext,
     private readonly adapters: AdapterRegistry,
@@ -379,6 +445,9 @@ export class LocalMusicFolderService {
   }
 
   deleteFolder(id: string): boolean {
+    if (this.activeScans.has(id)) {
+      throw new LocalFolderError('本地音乐目录正在扫描，无法删除', 409);
+    }
     const existing = this.ctx.db
       .select({ id: localMusicFolders.id })
       .from(localMusicFolders)
@@ -390,6 +459,18 @@ export class LocalMusicFolderService {
   }
 
   async scanFolder(id: string): Promise<LocalMusicScanResultDto> {
+    if (this.activeScans.has(id)) {
+      throw new LocalFolderError('本地音乐目录正在扫描，请稍后重试', 409);
+    }
+    this.activeScans.add(id);
+    try {
+      return await this.scanFolderOnce(id);
+    } finally {
+      this.activeScans.delete(id);
+    }
+  }
+
+  private async scanFolderOnce(id: string): Promise<LocalMusicScanResultDto> {
     const folderRow = this.ctx.db
       .select()
       .from(localMusicFolders)
@@ -419,6 +500,9 @@ export class LocalMusicFolderService {
     const visitedRealDirs = new Set<string>();
     const quarantineDir = this.readQuarantineDir();
     const quarantineRealPath = quarantineDir ? resolvePathWithMissingDescendants(quarantineDir) : null;
+    const quarantineLocations = quarantineRealPath
+      ? await getDirectoryPathLocationsAsync(quarantineRealPath)
+      : null;
     const toUpsert: Array<typeof localMusicTracks.$inferInsert> = [];
     let scannedFiles = 0;
     let addedOrUpdated = 0;
@@ -428,15 +512,9 @@ export class LocalMusicFolderService {
     let traversalItemsSinceYield = 0;
     const now = Date.now();
 
-    const yieldToEventLoop = async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setImmediate(resolve);
-      await promise;
-    };
-
     const yieldEveryHundredItems = async () => {
       traversalItemsSinceYield += 1;
-      if (traversalItemsSinceYield % 100 === 0) await yieldToEventLoop();
+      if (traversalItemsSinceYield % 100 === 0) await setImmediate();
     };
 
     const flushUpserts = async () => {
@@ -476,7 +554,7 @@ export class LocalMusicFolderService {
             .run();
         }
       })();
-      await yieldToEventLoop();
+      await setImmediate();
     };
 
     const walk = async (dir: string): Promise<void> => {
@@ -488,9 +566,27 @@ export class LocalMusicFolderService {
         warnings.push(`跳过无法解析的目录 ${dir}`);
         return;
       }
-      if (visitedRealDirs.has(realDir)) return;
-      if (quarantineRealPath && isWithinPath(quarantineRealPath, realDir)) return;
-      visitedRealDirs.add(realDir);
+      let realDirLocations: DirectoryPathLocation[];
+      try {
+        realDirLocations = await getDirectoryPathLocationsAsync(realDir);
+      } catch (err) {
+        traversalIncomplete = true;
+        warnings.push(`跳过无法校验的目录 ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+      const directoryIdentity = realDirLocations[0];
+      if (!directoryIdentity) {
+        traversalIncomplete = true;
+        warnings.push(`跳过无法校验的目录 ${dir}`);
+        return;
+      }
+      const directoryKey = `${directoryIdentity.dev}:${directoryIdentity.ino}`;
+      if (visitedRealDirs.has(directoryKey)) return;
+      if (
+        quarantineLocations &&
+        (isWithinPath(quarantineRealPath!, realDir) || pathLocationIsWithin(quarantineLocations, realDirLocations))
+      ) return;
+      visitedRealDirs.add(directoryKey);
 
       let directory: fs.Dir;
       try {
@@ -528,14 +624,19 @@ export class LocalMusicFolderService {
               }
               const relPath = path.relative(folderRow.folderPath, fullPath);
               const size = stat.size;
-              const mtimeMs = Math.round(stat.mtimeMs);
+              const mtimeMs = stat.mtimeMs;
               discoveredRelSet.add(relPath);
               scannedFiles += 1;
               const previous = existingByRel.get(relPath);
+              const previousMtimeMatches = previous && (
+                previous.tagSchemaVersion === 0
+                  ? Math.round(previous.modifiedAtMs) === Math.round(mtimeMs)
+                  : previous.modifiedAtMs === mtimeMs
+              );
               if (
                 previous &&
                 previous.fileSizeBytes === size &&
-                previous.modifiedAtMs === mtimeMs &&
+                previousMtimeMatches &&
                 previous.tagSchemaVersion >= TAG_SCHEMA_VERSION
               ) {
                 skippedUnchanged += 1;
@@ -558,7 +659,7 @@ export class LocalMusicFolderService {
                   durationMs: tags.durationMs,
                   isrc: tags.isrc,
                   contentSha256:
-                    previous && previous.fileSizeBytes === size && previous.modifiedAtMs === mtimeMs
+                    previous && previous.fileSizeBytes === size && previousMtimeMatches
                       ? previous.contentSha256
                       : null,
                   albumArtist: tags.albumArtist,
@@ -596,7 +697,7 @@ export class LocalMusicFolderService {
           this.ctx.db.delete(localMusicTracks).where(eq(localMusicTracks.id, removedId)).run();
         }
       })();
-      await yieldToEventLoop();
+      await setImmediate();
     }
 
 
