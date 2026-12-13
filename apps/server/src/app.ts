@@ -13,6 +13,7 @@ import { AutoBackupService } from './core/auto-backup.js';
 import { DailyDiscoveryService } from './core/daily-discovery.js';
 import { DeadTrackMonitorService } from './core/dead-track-monitor.js';
 import { LocalMusicFolderService } from './core/local-folder.js';
+import { LocalFolderDedupService } from './core/local-folder-dedup.js';
 import { MCP_TOOL_COUNT } from './core/mcp-server.js';
 import { McpSettingsManager } from './core/mcp-settings.js';
 import { PlaylistPolishService } from './core/playlist-polish.js';
@@ -82,6 +83,7 @@ export interface ServerBundle {
   playlistTransferService: PlaylistTransferService;
   smartPlaylistService: SmartPlaylistService;
   localFolderService: LocalMusicFolderService;
+  localFolderDedupService: LocalFolderDedupService;
   dailyDiscoveryService: DailyDiscoveryService;
   aiCuratorService: AiCuratorService;
   releaseRadarService: ReleaseRadarService;
@@ -113,6 +115,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   );
   const playlistTransferService = new PlaylistTransferService(ctx, adapters, syncService);
   const localFolderService = new LocalMusicFolderService(ctx, adapters, syncService);
+  const localFolderDedupService = new LocalFolderDedupService(ctx, localFolderService);
   const smartPlaylistService = new SmartPlaylistService(
     ctx,
     adapters,
@@ -242,7 +245,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   registerDeadTrackRoutes(app, deadTrackMonitor, scheduler);
   registerPlaylistPolishRoutes(app, playlistPolishService);
   registerLibraryRoutes(app, ctx, adapters, syncService);
-  registerLocalFolderRoutes(app, localFolderService);
+  registerLocalFolderRoutes(app, localFolderService, localFolderDedupService);
   registerVideoLibraryRoutes(
     app,
     ctx,
@@ -297,6 +300,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
     playlistTransferService,
     smartPlaylistService,
     localFolderService,
+    localFolderDedupService,
     dailyDiscoveryService,
     aiCuratorService,
     releaseRadarService,

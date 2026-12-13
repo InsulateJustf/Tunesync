@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import {
   CreateLocalMusicFolderSchema,
+  LocalFolderDedupScanSchema,
   LocalMusicFolderTracksQuerySchema,
   MatchPlaylistToLocalFolderSchema,
   ReorderLocalMusicFoldersSchema,
@@ -10,11 +11,13 @@ import {
   LocalFolderError,
   type LocalMusicFolderService,
 } from '../core/local-folder.js';
+import type { LocalFolderDedupService } from '../core/local-folder-dedup.js';
 import { runMaybeAsync } from '../core/async-jobs.js';
 
 export function registerLocalFolderRoutes(
   app: FastifyInstance,
   localFolderService: LocalMusicFolderService,
+  localFolderDedupService: LocalFolderDedupService,
 ): void {
   app.get('/api/local-folders/settings', async (_req, reply) => {
     try {
@@ -49,6 +52,22 @@ export function registerLocalFolderRoutes(
       if (err instanceof LocalFolderError) return reply.code(err.statusCode).send({ error: err.message });
       return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  app.post('/api/local-folders/dedup/scan', async (req, reply) => {
+    const parsed = LocalFolderDedupScanSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: '本地去重扫描参数无效', details: parsed.error.flatten() });
+    }
+    return runMaybeAsync(
+      req,
+      reply,
+      `local-folder-dedup-scan:${parsed.data.folderIds.join(',')}`,
+      () => localFolderDedupService.scan(parsed.data),
+      {
+        getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+      },
+    );
   });
 
   app.get('/api/local-folders', async () => {
