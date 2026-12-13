@@ -265,5 +265,12 @@ describe('Web UI i18n Locale Packs', () => {
       true,
     );
     expect(compoundWarning).not.toMatch(/[\u4e00-\u9fff]/);
+    const compoundSidecarWarning = localizeAlertMessage(
+      'Sidecar transfer did not complete (EXISTS): Song; Live.lrc; Sidecar transfer did not complete (EIO): Song.txt',
+      false,
+    );
+    expect(compoundSidecarWarning).toContain('伴随文件移动未完成（EXISTS）：Song; Live.lrc');
+    expect(compoundSidecarWarning).toContain('伴随文件移动未完成（EIO）：Song.txt');
+    expect(compoundSidecarWarning).not.toContain('Sidecar transfer did not complete');
   });
 });

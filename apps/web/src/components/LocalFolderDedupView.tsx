@@ -277,6 +277,14 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
 
   const quarantine = async () => {
     if (selectedQuarantine.items.length === 0 || selectedQuarantine.conflictCount > 0 || quarantining) return;
+    const scanResult = result;
+    const keeperTrackIds = [...selectedQuarantine.keeperTrackIds];
+    const keeperIdSet = new Set(keeperTrackIds);
+    const keeperFolderIds = scanResult
+      ? [...new Set([...scanResult.exactGroups, ...scanResult.fuzzyGroups].flatMap((group) =>
+          group.tracks.filter((entry) => keeperIdSet.has(entry.track.id)).map((entry) => entry.track.folderId),
+        ))]
+      : [...selectedFolderIds];
     setQuarantining(true);
     try {
       const result = await api.quarantineLocalFolderDuplicates({
@@ -292,7 +300,7 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
         failed: result.batch.failedCount,
       }), result.batch.failedCount > 0);
       if (result.batch.movedCount > 0) {
-        onQuarantined?.({ folderIds: [...selectedFolderIds], trackIds: selectedQuarantine.keeperTrackIds });
+        onQuarantined?.({ folderIds: keeperFolderIds, trackIds: keeperTrackIds });
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
