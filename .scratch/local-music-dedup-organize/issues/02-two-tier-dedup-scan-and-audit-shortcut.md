@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: 本地音乐目录优先级、隔离目录配置与安全截断扫描
 
-**Status:** ready-for-agent
+**Status:** claimed
 
 验收标准：
 
