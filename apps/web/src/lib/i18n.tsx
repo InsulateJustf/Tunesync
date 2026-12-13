@@ -1184,13 +1184,32 @@ export function localizeAlertMessage(
     .replace(/隔离伴随文件已缺失：(.+)/g, 'The quarantined sidecar is missing: $1')
     .replace(/伴随文件目标已存在，未覆盖现有文件：(.+)/g, 'Sidecar destination already exists; left untouched: $1')
     .replace(/伴随文件恢复目标已存在，未覆盖：(.+)/g, 'Sidecar restore destination already exists; left untouched: $1')
-    .replace(/恢复后索引刷新失败（([^）]+)）：(.+)/g, 'Index refresh after restore failed for $1: $2')
+    .replace(/恢复后索引刷新失败（([^）]+)）：(.+)/g, (_match, folderId: string, detail: string) =>
+      `Index refresh after restore failed for ${folderId}: ${localizeAlertMessage(detail, true)}`,
+    )
     .replace(/隔离目标已存在，未覆盖现有文件。/g, 'Quarantine destination already exists; the existing file was left untouched.')
     .replace(/重复文件在隔离落位时发生变化，已跳过隔离。/g, 'Skipped the duplicate because it changed while being placed in quarantine.')
     .replace(/重复文件(?:为空、缺失、不可读或)?自去重扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because it is empty, missing, unreadable, or changed since the deduplication scan.')
     .replace(/保留曲目缺失、不可读、为空或自扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because its keeper is missing, unreadable, empty, or changed since the scan.')
     .replace(/不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares the keeper inode across filesystems.')
     .replace(/隔离音频及伴随文件均已不存在，无文件可清除。/g, 'No quarantined audio or sidecar files remain to purge.')
+    .replace(/隔离音频已清除；剩余伴随文件仍可恢复或清除。/g, 'The quarantined audio was purged; remaining sidecars can still be restored or purged.')
+    .replace(/隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。/g, 'The quarantined audio is missing; remaining sidecars can still be restored or purged.')
+    .replace(/文件操作批次正在修改，请稍后重试/g, 'This file operation batch is being modified; try again shortly')
+    .replace(/重复曲目与保留曲目已指向同一物理目录项，已跳过隔离。/g, 'Skipped quarantine because the duplicate and keeper resolve to the same directory entry.')
+    .replace(/(重复曲目|保留曲目)所在目录已消失，已跳过隔离。/g, (_match, role: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} parent directory disappeared.`,
+    )
+    .replace(/(重复曲目|保留曲目)所在目录无法访问（([^）]+)），已跳过隔离。/g, (_match, role: string, code: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} parent directory is inaccessible (${code}).`,
+    )
+    .replace(/(重复曲目|保留曲目)文件已消失，已跳过隔离。/g, (_match, role: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} file disappeared.`,
+    )
+    .replace(/(重复曲目|保留曲目)无法访问（([^）]+)），已跳过隔离。/g, (_match, role: string, code: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} file is inaccessible (${code}).`,
+    )
+    .replace(/隔离曲目的保留曲目集合不完整/g, 'The keeper set for the quarantine request is incomplete')
     .replace(/附加源账号不存在:\s*(.+)/g, 'Additional source account not found: $1')
     .replace(/同步规则不存在:\s*(.+)/g, 'Sync rule not found: $1')
     .replace(/账号不存在:\s*(.+)/g, 'Account not found: $1')

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { History, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import type {
   LocalFileOperationBatchDto,
@@ -55,15 +55,17 @@ function formatDate(value: number, locale: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(value);
 }
 
+function hasPendingSidecars(item: LocalFileOperationItemDto): boolean {
+  return item.sidecars.some((sidecar) => sidecar.status === 'MOVED');
+}
+
 function canRestore(item: LocalFileOperationItemDto): boolean {
-  return item.status === 'MOVED' || (
-    item.status === 'RESTORED' && item.sidecars.some((sidecar) => sidecar.status === 'MOVED')
-  );
+  return item.status === 'MOVED' || hasPendingSidecars(item);
 }
 
 function canPurge(item: LocalFileOperationItemDto): boolean {
   return item.status === 'MOVED' || (
-    item.status === 'RESTORED' && item.sidecars.some((sidecar) => sidecar.status === 'MOVED')
+    (item.status === 'RESTORED' || item.status === 'SKIPPED' || item.status === 'FAILED') && hasPendingSidecars(item)
   );
 }
 
@@ -75,69 +77,124 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [pendingPurge, setPendingPurge] = useState<PendingPurge | null>(null);
+  const requestGeneration = useRef(0);
+  const selectedBatchIdRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
   const loadBatches = async (preferredId?: string | null) => {
+    const generation = ++requestGeneration.current;
     setLoading(true);
     try {
       const result = await api.getLocalFolderOperations();
+      if (!mountedRef.current || generation !== requestGeneration.current) return;
       setBatches(result.batches);
-      const nextId = preferredId ?? selectedBatchId;
+      const nextId = preferredId ?? selectedBatchIdRef.current;
       const availableId = nextId && result.batches.some((batch) => batch.id === nextId)
         ? nextId
         : result.batches[0]?.id ?? null;
+      if (availableId !== selectedBatchIdRef.current) setPendingPurge(null);
+      selectedBatchIdRef.current = availableId;
       setSelectedBatchId(availableId);
-      if (!availableId) setDetail(null);
-      else setDetail(await api.getLocalFolderOperation(availableId));
+      setDetail(null);
+      if (availableId) {
+        const nextDetail = await api.getLocalFolderOperation(availableId);
+        if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === availableId) {
+          setDetail(nextDetail);
+        }
+      }
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : String(error), true);
+      if (mountedRef.current && generation === requestGeneration.current) {
+        onNotify(error instanceof Error ? error.message : String(error), true);
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && generation === requestGeneration.current) setLoading(false);
+    }
+  };
+
+  const loadBatchDetail = async (batchId: string) => {
+    const generation = ++requestGeneration.current;
+    setLoading(false);
+    selectedBatchIdRef.current = batchId;
+    setSelectedBatchId(batchId);
+    setDetail(null);
+    setPendingPurge(null);
+    try {
+      const nextDetail = await api.getLocalFolderOperation(batchId);
+      if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === batchId) {
+        setDetail(nextDetail);
+      }
+    } catch (error) {
+      if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === batchId) {
+        onNotify(error instanceof Error ? error.message : String(error), true);
+      }
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadBatches(null);
+    return () => {
+      mountedRef.current = false;
+      requestGeneration.current += 1;
+    };
   }, []);
 
   const updateFromMutation = async (result: LocalFileOperationMutationDto) => {
+    if (selectedBatchIdRef.current !== result.batch.id || !mountedRef.current) return;
     setDetail(result);
-    await loadBatches(result.batch.id);
     onFoldersChanged();
+    await loadBatches(result.batch.id);
   };
 
   const handleRestore = async (batchId: string, itemId?: string) => {
+    const generation = requestGeneration.current;
     setBusy(true);
     try {
       const result = await api.restoreLocalFolderOperation(batchId, itemId ? [itemId] : undefined);
+      if (!mountedRef.current || generation !== requestGeneration.current || selectedBatchIdRef.current !== batchId) return;
       await updateFromMutation(result);
       onNotify(t('localFolders.history.restoreFinished', { count: result.batch.restoredCount }));
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : String(error), true);
+      if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === batchId) {
+        onNotify(error instanceof Error ? error.message : String(error), true);
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const handlePurge = async () => {
-    if (!pendingPurge) return;
+    if (!pendingPurge || selectedBatchIdRef.current !== pendingPurge.batchId) return;
+    const target = pendingPurge;
+    const generation = requestGeneration.current;
     setBusy(true);
     try {
-      const result = await api.purgeLocalFolderOperation(pendingPurge.batchId, {
+      const result = await api.purgeLocalFolderOperation(target.batchId, {
         confirm: true,
-        ...(pendingPurge.itemId ? { itemIds: [pendingPurge.itemId] } : {}),
+        ...(target.itemId ? { itemIds: [target.itemId] } : {}),
       });
+      if (!mountedRef.current || generation !== requestGeneration.current || selectedBatchIdRef.current !== target.batchId) return;
       setPendingPurge(null);
       await updateFromMutation(result);
       onNotify(t('localFolders.history.purgeFinished', { count: result.batch.purgedCount }));
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : String(error), true);
+      if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === target.batchId) {
+        onNotify(error instanceof Error ? error.message : String(error), true);
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 
   const selectedBatch = batches.find((batch) => batch.id === selectedBatchId) ?? null;
-  const itemCount = detail?.items.length ?? 0;
+  const visibleDetail = detail?.batch.id === selectedBatchId ? detail : null;
+  const activePendingPurge = pendingPurge && visibleDetail?.batch.id === pendingPurge.batchId &&
+    (pendingPurge.itemId
+      ? visibleDetail.items.some((item) => item.id === pendingPurge.itemId && canPurge(item))
+      : visibleDetail.items.some(canPurge))
+    ? pendingPurge
+    : null;
+  const itemCount = visibleDetail?.items.length ?? 0;
 
   return (
     <div className="space-y-4">
@@ -152,18 +209,18 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
         </Button>
       </div>
 
-      {detail?.batch.status === 'INTERRUPTED' && (
+      {visibleDetail?.batch.status === 'INTERRUPTED' && (
         <AlertBanner
           tone="warning"
           title={t('localFolders.history.interruptedTitle')}
           description={t('localFolders.history.interruptedDesc')}
         />
       )}
-      {(detail?.batch.warnings.length ?? 0) > 0 && (
+      {(visibleDetail?.batch.warnings.length ?? 0) > 0 && (
         <AlertBanner
           tone="warning"
           title={t('localFolders.history.warningsTitle')}
-          description={detail!.batch.warnings.map((warning) => localizeAlertMessage(warning, isEn)).join(' ')}
+          description={visibleDetail!.batch.warnings.map((warning) => localizeAlertMessage(warning, isEn)).join(' ')}
         />
       )}
 
@@ -179,13 +236,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                 key={batch.id}
                 type="button"
                 aria-pressed={selectedBatchId === batch.id}
-                onClick={() => {
-                  setSelectedBatchId(batch.id);
-                  setDetail(null);
-                  void api.getLocalFolderOperation(batch.id)
-                    .then(setDetail)
-                    .catch((error) => onNotify(error instanceof Error ? error.message : String(error), true));
-                }}
+                onClick={() => void loadBatchDetail(batch.id)}
                 className={`w-full rounded-xl border p-3 text-left ${selectedBatchId === batch.id ? 'border-blue-400 bg-blue-50/70 dark:border-blue-700 dark:bg-blue-950/30' : 'border-slate-200 dark:border-zinc-800'}`}
               >
                 <div className="flex items-start justify-between gap-2">
@@ -204,18 +255,18 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
             ))}
           </div>
 
-          {detail && selectedBatch ? (
+          {visibleDetail && selectedBatch ? (
             <section className="min-w-0 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 space-y-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <h3 className="break-all text-sm font-semibold text-slate-900 dark:text-zinc-100">{detail.batch.id}</h3>
-                  <p className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-zinc-400">{detail.batch.targetRootPath}</p>
+                  <h3 className="break-all text-sm font-semibold text-slate-900 dark:text-zinc-100">{visibleDetail.batch.id}</h3>
+                  <p className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-zinc-400">{visibleDetail.batch.targetRootPath}</p>
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
                     {t('localFolders.history.batchDetails', {
-                      mode: t(TRANSFER_MODE_KEYS[detail.batch.transferMode]),
-                      total: detail.batch.totalItems,
-                      restored: detail.batch.restoredCount,
-                      purged: detail.batch.purgedCount,
+                      mode: t(TRANSFER_MODE_KEYS[visibleDetail.batch.transferMode]),
+                      total: visibleDetail.batch.totalItems,
+                      restored: visibleDetail.batch.restoredCount,
+                      purged: visibleDetail.batch.purgedCount,
                     })}
                   </p>
                 </div>
@@ -224,18 +275,18 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                     variant="secondary"
                     size="sm"
                     loading={busy}
-                    disabled={!detail.items.some(canRestore)}
-                    onClick={() => void handleRestore(detail.batch.id)}
+                    disabled={!visibleDetail.items.some(canRestore)}
+                    onClick={() => void handleRestore(visibleDetail.batch.id)}
                   >
                     {!busy && <RotateCcw className="size-3.5" aria-hidden="true" />}
                     {t('localFolders.history.restoreBatch')}
                   </Button>
-                  {detail.batch.kind === 'DEDUP_QUARANTINE' && (
+                  {visibleDetail.batch.kind === 'DEDUP_QUARANTINE' && (
                     <Button
                       variant="danger"
                       size="sm"
-                      disabled={!detail.items.some(canPurge)}
-                      onClick={() => setPendingPurge({ batchId: detail.batch.id })}
+                      disabled={!visibleDetail.items.some(canPurge)}
+                      onClick={() => setPendingPurge({ batchId: visibleDetail.batch.id })}
                     >
                       <Trash2 className="size-3.5" aria-hidden="true" />
                       {t('localFolders.history.purgeBatch')}
@@ -244,11 +295,11 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                 </div>
               </div>
 
-              {detail.items.length === 0 ? (
+                {visibleDetail.items.length === 0 ? (
                 <p className="text-sm text-slate-500 dark:text-zinc-400">{t('localFolders.history.noItems')}</p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-zinc-800 border-y border-slate-100 dark:border-zinc-800">
-                  {detail.items.map((item) => (
+                  {visibleDetail.items.map((item) => (
                     <div key={item.id} className="py-3 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -259,13 +310,13 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                         </div>
                         <div className="flex gap-1.5">
                           {canRestore(item) && (
-                            <Button variant="secondary" size="xs" disabled={busy} onClick={() => void handleRestore(detail.batch.id, item.id)}>
+                            <Button variant="secondary" size="xs" disabled={busy}                             onClick={() => void handleRestore(visibleDetail.batch.id, item.id)}>
                               <RotateCcw className="size-3" aria-hidden="true" />
                               {t('localFolders.history.restoreItem')}
                             </Button>
                           )}
-                          {detail.batch.kind === 'DEDUP_QUARANTINE' && canPurge(item) && (
-                            <Button variant="danger" size="xs" disabled={busy} onClick={() => setPendingPurge({ batchId: detail.batch.id, itemId: item.id })}>
+                          {visibleDetail.batch.kind === 'DEDUP_QUARANTINE' && canPurge(item) && (
+                            <Button variant="danger" size="xs" disabled={busy} onClick={() => setPendingPurge({ batchId: visibleDetail.batch.id, itemId: item.id })}>
                               <Trash2 className="size-3" aria-hidden="true" />
                               {t('localFolders.history.purgeItem')}
                             </Button>
@@ -300,7 +351,10 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                 </div>
               )}
               <div className="text-[10.5px] text-slate-400 dark:text-zinc-500">
-                {t('localFolders.history.batchCreated', { date: formatDate(detail.batch.createdAt, isEn ? 'en-US' : 'zh-CN'), items: itemCount })}
+                {t('localFolders.history.batchCreated', {
+                  date: formatDate(visibleDetail.batch.createdAt, isEn ? 'en-US' : 'zh-CN'),
+                  items: itemCount,
+                })}
               </div>
             </section>
           ) : (
@@ -312,14 +366,14 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
       )}
 
       <Modal
-        open={Boolean(pendingPurge)}
+        open={Boolean(activePendingPurge)}
         onClose={() => setPendingPurge(null)}
         title={t('localFolders.history.purgeConfirmTitle')}
         description={t('localFolders.history.purgeConfirmDesc')}
       >
         <div className="space-y-4">
           <p className="text-sm text-rose-700 dark:text-rose-300">
-            {t(pendingPurge?.itemId ? 'localFolders.history.purgeConfirmItem' : 'localFolders.history.purgeConfirmBatch')}
+            {t(activePendingPurge?.itemId ? 'localFolders.history.purgeConfirmItem' : 'localFolders.history.purgeConfirmBatch')}
           </p>
           <div className="flex justify-end gap-2 border-t border-slate-100 dark:border-zinc-800 pt-3">
             <Button variant="secondary" onClick={() => setPendingPurge(null)} disabled={busy}>{t('common.cancel')}</Button>

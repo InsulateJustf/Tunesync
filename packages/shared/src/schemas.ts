@@ -1709,6 +1709,10 @@ export const LocalFolderDedupQuarantineItemSchema = z.object({
 export type LocalFolderDedupQuarantineItemInput = z.infer<typeof LocalFolderDedupQuarantineItemSchema>;
 
 export const LocalFolderDedupQuarantineSchema = z.object({
+  keeperTrackIds: z.array(z.string().trim().min(1)).min(1).max(10_000).refine(
+    (trackIds) => new Set(trackIds).size === trackIds.length,
+    '保留曲目不能重复',
+  ),
   items: z.array(LocalFolderDedupQuarantineItemSchema).min(1).max(1000).refine(
     (items) => new Set(items.map((item) => item.trackId)).size === items.length,
     '曲目不能重复',

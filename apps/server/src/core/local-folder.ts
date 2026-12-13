@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type {
   CanonicalTrack,
   CreateLocalMusicFolderInput,
@@ -794,6 +794,104 @@ export class LocalMusicFolderService {
       maxScanFiles,
       warnings,
     };
+  }
+
+  async refreshTracksAtPaths(filePaths: string[]): Promise<void> {
+    const folders = this.ctx.db.select().from(localMusicFolders).all();
+    const refreshedFolderIds = new Set<string>();
+    let visitedPaths = 0;
+    for (const filePath of new Set(filePaths)) {
+      const realFilePath = await fs.promises.realpath(filePath);
+      const fileStat = await fs.promises.stat(realFilePath);
+      if (!fileStat.isFile()) continue;
+      for (const folder of folders) {
+        let realRoot: string;
+        try {
+          realRoot = await fs.promises.realpath(folder.folderPath);
+        } catch {
+          continue;
+        }
+        if (!isWithinPath(realRoot, realFilePath)) continue;
+        const relativePath = path.relative(realRoot, realFilePath);
+        const previous = this.ctx.db.select().from(localMusicTracks).where(and(
+          eq(localMusicTracks.folderId, folder.id),
+          eq(localMusicTracks.relativePath, relativePath),
+        )).get();
+        const modifiedAtMs = fileStat.mtimeMs;
+        const sameSnapshot = Boolean(previous && previous.fileSizeBytes === fileStat.size && previous.modifiedAtMs === modifiedAtMs);
+        if (!sameSnapshot || (previous?.tagSchemaVersion ?? 0) < TAG_SCHEMA_VERSION) {
+          const tags = readAudioFileTags(realFilePath, relativePath);
+          const row = {
+            id: previous?.id ?? `ltrk_${crypto.randomBytes(7).toString('hex')}`,
+            folderId: folder.id,
+            relativePath,
+            fileName: path.basename(relativePath),
+            format: tags.format,
+            lossless: tags.lossless,
+            fileSizeBytes: fileStat.size,
+            modifiedAtMs,
+            title: tags.title,
+            artistsJson: JSON.stringify(tags.artists),
+            album: tags.album,
+            year: tags.year,
+            durationMs: tags.durationMs,
+            isrc: tags.isrc,
+            contentSha256: sameSnapshot ? previous?.contentSha256 ?? null : null,
+            albumArtist: tags.albumArtist,
+            trackNumber: tags.trackNumber,
+            discNumber: tags.discNumber,
+            hasEmbeddedTags: tags.hasEmbeddedTags,
+            tagSchemaVersion: TAG_SCHEMA_VERSION,
+            sampleRateHz: tags.sampleRateHz,
+            bitDepth: tags.bitDepth,
+            bitrateKbps: tags.bitrateKbps,
+            updatedAt: Date.now(),
+          };
+          this.ctx.db.insert(localMusicTracks).values(row).onConflictDoUpdate({
+            target: [localMusicTracks.folderId, localMusicTracks.relativePath],
+            set: {
+              fileName: row.fileName,
+              format: row.format,
+              lossless: row.lossless,
+              fileSizeBytes: row.fileSizeBytes,
+              modifiedAtMs: row.modifiedAtMs,
+              title: row.title,
+              artistsJson: row.artistsJson,
+              album: row.album,
+              year: row.year,
+              durationMs: row.durationMs,
+              isrc: row.isrc,
+              contentSha256: row.contentSha256,
+              albumArtist: row.albumArtist,
+              trackNumber: row.trackNumber,
+              discNumber: row.discNumber,
+              hasEmbeddedTags: row.hasEmbeddedTags,
+              tagSchemaVersion: row.tagSchemaVersion,
+              sampleRateHz: row.sampleRateHz,
+              bitDepth: row.bitDepth,
+              bitrateKbps: row.bitrateKbps,
+              updatedAt: row.updatedAt,
+            },
+          }).run();
+        }
+        refreshedFolderIds.add(folder.id);
+      }
+      visitedPaths += 1;
+      if (visitedPaths % 25 === 0) await setImmediate();
+    }
+
+    for (const folderId of refreshedFolderIds) {
+      const counts = this.ctx.db.select({
+        lossless: localMusicTracks.lossless,
+        fileSizeBytes: localMusicTracks.fileSizeBytes,
+      }).from(localMusicTracks).where(eq(localMusicTracks.folderId, folderId)).all();
+      this.ctx.db.update(localMusicFolders).set({
+        trackCount: counts.length,
+        losslessCount: counts.filter((track) => Boolean(track.lossless)).length,
+        totalSizeBytes: counts.reduce((sum, track) => sum + track.fileSizeBytes, 0),
+        lastScannedAt: Date.now(),
+      }).where(eq(localMusicFolders.id, folderId)).run();
+    }
   }
 
   listFolderTracks(

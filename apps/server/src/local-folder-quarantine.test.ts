@@ -84,6 +84,7 @@ async function createQuarantineFixture(options: {
   const keeperTrack = group.tracks.find((entry: { track: { folderId: string } }) => entry.track.folderId === keeperFolderId).track;
   const duplicateTrack = group.tracks.find((entry: { track: { folderId: string } }) => entry.track.folderId === duplicateFolderId).track;
   const payload = {
+    keeperTrackIds: [keeperTrack.id],
     items: [{
       trackId: duplicateTrack.id,
       keeperTrackId: keeperTrack.id,
@@ -108,6 +109,91 @@ async function createQuarantineFixture(options: {
     keeperTrack,
     duplicateTrack,
     payload,
+  };
+}
+
+async function createMultipleDuplicateFixture(options: {
+  duplicatePaths: string[];
+  quarantineRoot?: string;
+  nestedRoot?: string;
+  nestedRootAlias?: boolean;
+  fileSystem?: Partial<LocalFileSystemAdapter>;
+}) {
+  const dataDir = tempDir('tunesync-quarantine-multiple-data-');
+  const keeperRoot = tempDir('tunesync-quarantine-multiple-keeper-');
+  const duplicateRoot = tempDir('tunesync-quarantine-multiple-duplicates-');
+  const quarantineRoot = options.quarantineRoot ?? tempDir('tunesync-quarantine-multiple-target-');
+  const audio = buildFlac('Signal');
+  const keeperPath = path.join(keeperRoot, 'signal.flac');
+  fs.writeFileSync(keeperPath, audio);
+  for (const relativePath of options.duplicatePaths) {
+    const targetPath = path.join(duplicateRoot, relativePath);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, audio);
+  }
+
+  const bundle = await buildServer({
+    dataDir,
+    enableScheduler: false,
+    ...(options.fileSystem ? { fileSystem: options.fileSystem } : {}),
+  });
+  const keeperCreate = await bundle.app.inject({
+    method: 'POST', url: '/api/local-folders', payload: { name: 'Keeper', folderPath: keeperRoot },
+  });
+  const duplicateCreate = await bundle.app.inject({
+    method: 'POST', url: '/api/local-folders', payload: { name: 'Duplicates', folderPath: duplicateRoot },
+  });
+  const keeperFolderId = keeperCreate.json().folder.id as string;
+  const duplicateFolderId = duplicateCreate.json().folder.id as string;
+  let nestedFolderId: string | null = null;
+  if (options.nestedRoot) {
+    const nestedRootPath = path.join(duplicateRoot, options.nestedRoot);
+    const nestedFolderPath = options.nestedRootAlias
+      ? path.join(duplicateRoot, 'Registered alias')
+      : nestedRootPath;
+    if (options.nestedRootAlias) fs.symlinkSync(nestedRootPath, nestedFolderPath, 'dir');
+    const nestedCreate = await bundle.app.inject({
+      method: 'POST', url: '/api/local-folders',
+      payload: { name: 'Nested', folderPath: nestedFolderPath },
+    });
+    nestedFolderId = nestedCreate.json().folder.id as string;
+  }
+  await bundle.app.inject({
+    method: 'PUT', url: '/api/local-folders/settings', payload: { quarantineDir: quarantineRoot },
+  });
+  const scan = await bundle.app.inject({
+    method: 'POST', url: '/api/local-folders/dedup/scan',
+    payload: { folderIds: [keeperFolderId, duplicateFolderId], keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+  });
+  const group = scan.json().exactGroups[0];
+  const keeper = group.tracks.find((entry: { track: { folderId: string } }) => entry.track.folderId === keeperFolderId).track;
+  const duplicates = group.tracks
+    .filter((entry: { track: { folderId: string } }) => entry.track.folderId === duplicateFolderId)
+    .map((entry: { track: { id: string; fileSizeBytes: number; modifiedAtMs: number; relativePath: string } }) => entry.track);
+  return {
+    bundle,
+    keeperRoot,
+    duplicateRoot,
+    quarantineRoot,
+    keeperPath,
+    keeperFolderId,
+    duplicateFolderId,
+    nestedFolderId,
+    keeper,
+    duplicates,
+    payloadFor: (selected: Array<{ id: string; fileSizeBytes: number; modifiedAtMs: number }>) => ({
+      keeperTrackIds: [keeper.id],
+      items: selected.map((duplicate) => ({
+        trackId: duplicate.id,
+        keeperTrackId: keeper.id,
+        expectedFileSizeBytes: duplicate.fileSizeBytes,
+        expectedModifiedAtMs: duplicate.modifiedAtMs,
+        keeperExpectedFileSizeBytes: keeper.fileSizeBytes,
+        keeperExpectedModifiedAtMs: keeper.modifiedAtMs,
+      })),
+      includeSidecars: true,
+      cleanupEmptyDirs: false,
+    }),
   };
 }
 
@@ -159,6 +245,7 @@ describe('local folder quarantine HTTP API', () => {
       const quarantine = await bundle.app.inject({
         method: 'POST', url: '/api/local-folders/dedup/quarantine',
         payload: {
+          keeperTrackIds: [keeper.id],
           items: [{
             trackId: duplicate.id,
             keeperTrackId: keeper.id,
@@ -300,14 +387,13 @@ describe('local folder quarantine HTTP API', () => {
     }
 
     const quarantineRoot = tempDir('tunesync-quarantine-device-target-');
-    const realStatSync = fs.statSync;
     const fileSystem: Partial<LocalFileSystemAdapter> = {
-      statSync: (targetPath) => {
-      const stats = realStatSync(targetPath);
-      if (path.resolve(String(targetPath)) !== path.resolve(fs.realpathSync(quarantineRoot))) return stats;
+      statBigintSync: (targetPath) => {
+        const stats = fs.statSync(targetPath, { bigint: true });
+        if (path.resolve(String(targetPath)) !== path.resolve(fs.realpathSync(quarantineRoot))) return stats;
         return new Proxy(stats, {
           get(target, property, receiver) {
-            if (property === 'dev') return target.dev + 1;
+            if (property === 'dev') return target.dev + 1n;
             return Reflect.get(target, property, receiver);
           },
         });
@@ -421,6 +507,7 @@ describe('local folder quarantine HTTP API', () => {
       const response = await bundle.app.inject({
         method: 'POST', url: '/api/local-folders/dedup/quarantine',
         payload: {
+          keeperTrackIds: [keeper.id],
           items: [{
             trackId: alias.id,
             keeperTrackId: keeper.id,
@@ -542,6 +629,7 @@ describe('local folder quarantine HTTP API', () => {
       const quarantine = await bundle.app.inject({
         method: 'POST', url: '/api/local-folders/dedup/quarantine',
         payload: {
+          keeperTrackIds: [keeper.id],
           items: [{
             trackId: duplicate.id,
             keeperTrackId: keeper.id,
@@ -742,6 +830,654 @@ describe('local folder quarantine HTTP API', () => {
       expect(fs.existsSync(keeperDrift.duplicatePath)).toBe(true);
     } finally {
       await keeperDrift.bundle.app.close();
+    }
+  });
+
+  it('preserves a replacement target when link cleanup detects a changed destination identity', async () => {
+    const quarantineRoot = tempDir('tunesync-quarantine-replaced-target-');
+    const realQuarantineRoot = fs.realpathSync(quarantineRoot);
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      linkSync: (sourcePath, targetPath) => {
+        fs.linkSync(sourcePath, targetPath);
+        if (String(targetPath).startsWith(`${realQuarantineRoot}${path.sep}`)) {
+          fs.unlinkSync(String(targetPath));
+          fs.writeFileSync(String(targetPath), 'replacement owned by another writer');
+        }
+      },
+    };
+    const fixture = await createQuarantineFixture({ quarantineRoot, fileSystem });
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0].status).toBe('SKIPPED');
+      expect(fs.existsSync(fixture.duplicatePath)).toBe(true);
+      expect(fs.readFileSync(response.json().items[0].targetPath, 'utf8')).toBe('replacement owned by another writer');
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('uses bigint parent identities when adjacent inode values exceed number precision', async () => {
+    const quarantineRoot = tempDir('tunesync-quarantine-bigint-target-');
+    const baseInode = 9_007_199_254_740_992n;
+    let keeperParentPath = '';
+    let duplicateParentPath = '';
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      statSync: (targetPath) => {
+        const stats = fs.statSync(targetPath);
+        const resolved = path.resolve(String(targetPath));
+        if (![keeperParentPath, duplicateParentPath].includes(resolved)) return stats;
+        return new Proxy(stats, {
+          get(target, property, receiver) {
+            if (property === 'dev') return 1;
+            if (property === 'ino') return Number(baseInode);
+            return Reflect.get(target, property, receiver);
+          },
+        });
+      },
+      statBigintSync: (targetPath) => {
+        const stats = fs.statSync(targetPath, { bigint: true });
+        const resolved = path.resolve(String(targetPath));
+        if (resolved === keeperParentPath) {
+          return new Proxy(stats, { get: (target, property, receiver) => property === 'dev' ? 1n : property === 'ino' ? baseInode : Reflect.get(target, property, receiver) });
+        }
+        if (resolved === duplicateParentPath) {
+          return new Proxy(stats, { get: (target, property, receiver) => property === 'dev' ? 1n : property === 'ino' ? baseInode + 1n : Reflect.get(target, property, receiver) });
+        }
+        return stats;
+      },
+    };
+    const fixture = await createQuarantineFixture({ quarantineRoot, fileSystem });
+    keeperParentPath = path.resolve(fixture.keeperRoot);
+    duplicateParentPath = path.resolve(fixture.duplicateAlbum);
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0].status).toBe('MOVED');
+      expect(fs.existsSync(fixture.keeperPath)).toBe(true);
+      expect(fs.existsSync(fixture.duplicatePath)).toBe(false);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('records missing and unreadable selected or keeper parents as item skips', async () => {
+    const missingKeeper = await createQuarantineFixture();
+    try {
+      fs.rmSync(missingKeeper.keeperRoot, { recursive: true, force: true });
+      const response = await missingKeeper.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: missingKeeper.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0]).toMatchObject({ status: 'SKIPPED' });
+      expect(response.json().items[0].errorMessage).toContain('保留曲目所在目录已消失');
+      expect(fs.existsSync(missingKeeper.duplicatePath)).toBe(true);
+    } finally {
+      await missingKeeper.bundle.app.close();
+    }
+
+    let inaccessibleKeeperParent: string | null = null;
+    let denyKeeperParent = false;
+    const unreadableKeeper = await createQuarantineFixture({
+      fileSystem: {
+        statBigintSync: (targetPath) => {
+          if (denyKeeperParent && path.resolve(String(targetPath)) === inaccessibleKeeperParent) {
+            throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          }
+          return fs.statSync(targetPath, { bigint: true });
+        },
+      },
+    });
+    inaccessibleKeeperParent = path.resolve(unreadableKeeper.keeperRoot);
+    try {
+      denyKeeperParent = true;
+      const response = await unreadableKeeper.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: unreadableKeeper.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0]).toMatchObject({ status: 'SKIPPED' });
+      expect(response.json().items[0].errorMessage).toContain('保留曲目所在目录无法访问');
+      expect(fs.existsSync(unreadableKeeper.duplicatePath)).toBe(true);
+    } finally {
+      await unreadableKeeper.bundle.app.close();
+    }
+
+    let inaccessibleParent: string | null = null;
+    let denyParent = false;
+    const unreadable = await createQuarantineFixture({
+      fileSystem: {
+        statBigintSync: (targetPath) => {
+          if (denyParent && path.resolve(String(targetPath)) === inaccessibleParent) {
+            throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+          }
+          return fs.statSync(targetPath, { bigint: true });
+        },
+      },
+    });
+    inaccessibleParent = path.resolve(unreadable.duplicateAlbum);
+    try {
+      denyParent = true;
+      const response = await unreadable.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: unreadable.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0]).toMatchObject({ status: 'SKIPPED' });
+      expect(response.json().items[0].errorMessage).toContain('重复曲目所在目录无法访问');
+      expect(fs.existsSync(unreadable.duplicatePath)).toBe(true);
+    } finally {
+      await unreadable.bundle.app.close();
+    }
+
+    const missingSelected = await createQuarantineFixture();
+    try {
+      fs.rmSync(missingSelected.duplicateAlbum, { recursive: true, force: true });
+      const response = await missingSelected.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: missingSelected.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0]).toMatchObject({ status: 'SKIPPED' });
+      expect(response.json().items[0].errorMessage).toContain('重复曲目所在目录已消失');
+    } finally {
+      await missingSelected.bundle.app.close();
+    }
+  });
+
+  it('skips an EXDEV hardlink quarantine even when injected device numbers match', async () => {
+    const quarantineRoot = tempDir('tunesync-quarantine-exdev-target-');
+    const realQuarantineRoot = fs.realpathSync(quarantineRoot);
+    const fixture = await createQuarantineFixture({
+      hardlink: true,
+      quarantineRoot,
+      fileSystem: {
+        linkSync: (sourcePath, targetPath) => {
+          if (String(targetPath).startsWith(`${realQuarantineRoot}${path.sep}`)) {
+            throw Object.assign(new Error('cross mount'), { code: 'EXDEV' });
+          }
+          fs.linkSync(sourcePath, targetPath);
+        },
+      },
+    });
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0]).toMatchObject({ status: 'SKIPPED' });
+      expect(response.json().items[0].errorMessage).toContain('不能跨文件系统隔离');
+      expect(fs.existsSync(fixture.duplicatePath)).toBe(true);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('revalidates each purge path after earlier deletions and records the partial result', async () => {
+    let armed = false;
+    let firstTarget = '';
+    let secondParent = '';
+    let outsideDirectory = '';
+    const fixture = await createMultipleDuplicateFixture({
+      duplicatePaths: ['One/signal.flac', 'Two/signal.flac'],
+      fileSystem: {
+        unlinkSync: (targetPath) => {
+          fs.unlinkSync(targetPath);
+          if (armed && path.resolve(String(targetPath)) === path.resolve(firstTarget)) {
+            fs.rmSync(secondParent, { recursive: true, force: true });
+            fs.symlinkSync(outsideDirectory, secondParent, 'dir');
+          }
+        },
+      },
+    });
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: fixture.payloadFor(fixture.duplicates),
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      const items = quarantine.json().items as Array<{ id: string; targetPath: string }>;
+      firstTarget = items[0]!.targetPath;
+      secondParent = path.dirname(items[1]!.targetPath);
+      outsideDirectory = tempDir('tunesync-quarantine-redirect-outside-');
+      fs.writeFileSync(path.join(outsideDirectory, path.basename(items[1]!.targetPath)), 'outside sentinel');
+      armed = true;
+
+      const purge = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true },
+      });
+      expect(purge.statusCode).toBe(400);
+      const detail = await fixture.bundle.app.inject({
+        method: 'GET', url: `/api/local-folders/operations/${quarantine.json().batch.id}`,
+      });
+      expect(detail.json().items.map((item: { status: string }) => item.status)).toEqual(['PURGED', 'MOVED']);
+      expect(fs.readFileSync(path.join(outsideDirectory, path.basename(items[1]!.targetPath)), 'utf8')).toBe('outside sentinel');
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('persists each successful purge and retries only remaining sidecars without double counting', async () => {
+    let failTextPurge = false;
+    const quarantineRoot = tempDir('tunesync-quarantine-partial-purge-target-');
+    const fixture = await createQuarantineFixture({
+      quarantineRoot,
+      fileSystem: {
+        unlinkSync: (targetPath) => {
+          if (failTextPurge && path.basename(String(targetPath)) === 'signal.txt') {
+            throw Object.assign(new Error('sidecar purge failure'), { code: 'EPERM' });
+          }
+          fs.unlinkSync(targetPath);
+        },
+      },
+    });
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.lrc'), 'lyric');
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.txt'), 'notes');
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      const item = quarantine.json().items[0];
+      failTextPurge = true;
+      const firstPurge = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(firstPurge.statusCode, firstPurge.body).toBe(200);
+      expect(firstPurge.json().batch.purgedCount).toBe(0);
+      expect(firstPurge.json().items[0]).toMatchObject({
+        status: 'SKIPPED',
+        errorMessage: expect.stringContaining('隔离音频已清除'),
+        sidecars: [{ status: 'PURGED' }, { status: 'MOVED' }],
+      });
+      expect(fs.existsSync(item.targetPath)).toBe(false);
+      expect(fs.existsSync(item.sidecars[0].targetPath)).toBe(false);
+      expect(fs.existsSync(item.sidecars[1].targetPath)).toBe(true);
+
+      failTextPurge = false;
+      const retry = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(retry.statusCode, retry.body).toBe(200);
+      expect(retry.json().batch.purgedCount).toBe(1);
+      expect(retry.json().items[0]).toMatchObject({
+        status: 'PURGED',
+        sidecars: [{ status: 'PURGED' }, { status: 'PURGED' }],
+      });
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('restores remaining sidecars and reports missing audio without losing later actions', async () => {
+    const fixture = await createQuarantineFixture();
+    const lyricPath = path.join(fixture.duplicateAlbum, 'signal.lrc');
+    const textPath = path.join(fixture.duplicateAlbum, 'signal.txt');
+    fs.writeFileSync(lyricPath, 'lyric');
+    fs.writeFileSync(textPath, 'notes');
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      const item = quarantine.json().items[0];
+      fs.unlinkSync(item.targetPath);
+      const restore = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/restore`,
+        payload: { itemIds: [item.id] },
+      });
+      expect(restore.statusCode, restore.body).toBe(200);
+      expect(restore.json().items[0]).toMatchObject({
+        status: 'SKIPPED',
+        errorMessage: expect.stringContaining('隔离音频文件已缺失'),
+        sidecars: [{ status: 'RESTORED' }, { status: 'RESTORED' }],
+      });
+      expect(fs.readFileSync(lyricPath, 'utf8')).toBe('lyric');
+      expect(fs.readFileSync(textPath, 'utf8')).toBe('notes');
+      expect(fs.existsSync(fixture.duplicatePath)).toBe(false);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('leaves a same-stem sidecar with a keeper in the selected track directory', async () => {
+    const dataDir = tempDir('tunesync-quarantine-keeper-sidecar-data-');
+    const folderRoot = tempDir('tunesync-quarantine-keeper-sidecar-library-');
+    const quarantineRoot = tempDir('tunesync-quarantine-keeper-sidecar-target-');
+    const audio = buildFlac('Signal');
+    fs.writeFileSync(path.join(folderRoot, 'song.flac'), audio);
+    fs.writeFileSync(path.join(folderRoot, 'song.mp3'), audio);
+    fs.writeFileSync(path.join(folderRoot, 'song.lrc'), 'keeper lyric');
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const created = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Library', folderPath: folderRoot },
+      });
+      const folderId = created.json().folder.id as string;
+      await bundle.app.inject({
+        method: 'PUT', url: '/api/local-folders/settings', payload: { quarantineDir: quarantineRoot },
+      });
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds: [folderId], keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+      });
+      const group = scan.json().exactGroups[0];
+      const keeper = group.tracks.find((entry: { track: { fileName: string } }) => entry.track.fileName === 'song.flac').track;
+      const selected = group.tracks.find((entry: { track: { fileName: string } }) => entry.track.fileName === 'song.mp3').track;
+      const quarantine = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: {
+          keeperTrackIds: [keeper.id],
+          items: [{
+            trackId: selected.id,
+            keeperTrackId: keeper.id,
+            expectedFileSizeBytes: selected.fileSizeBytes,
+            expectedModifiedAtMs: selected.modifiedAtMs,
+            keeperExpectedFileSizeBytes: keeper.fileSizeBytes,
+            keeperExpectedModifiedAtMs: keeper.modifiedAtMs,
+          }],
+        },
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      expect(quarantine.json().items[0].sidecars).toEqual([]);
+      expect(fs.readFileSync(path.join(folderRoot, 'song.lrc'), 'utf8')).toBe('keeper lyric');
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('matches sidecar stems case-insensitively only when the filesystem resolves that case alias', async () => {
+    const dataDir = tempDir('tunesync-quarantine-case-stem-data-');
+    const folderRoot = tempDir('tunesync-quarantine-case-stem-library-');
+    const quarantineRoot = tempDir('tunesync-quarantine-case-stem-target-');
+    const audio = buildFlac('Signal');
+    fs.writeFileSync(path.join(folderRoot, 'Song.flac'), audio);
+    fs.writeFileSync(path.join(folderRoot, 'song.mp3'), audio);
+    fs.writeFileSync(path.join(folderRoot, 'song.lrc'), 'selected lyric');
+    const bundle = await buildServer({
+      dataDir,
+      enableScheduler: false,
+      fileSystem: {
+        lstatBigintSync: (targetPath) => {
+          if (path.resolve(String(targetPath)) === path.resolve(path.join(folderRoot, 'song.flac'))) {
+            throw Object.assign(new Error('case-sensitive miss'), { code: 'ENOENT' });
+          }
+          return fs.lstatSync(targetPath, { bigint: true });
+        },
+      },
+    });
+    try {
+      const created = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Library', folderPath: folderRoot },
+      });
+      const folderId = created.json().folder.id as string;
+      await bundle.app.inject({
+        method: 'PUT', url: '/api/local-folders/settings', payload: { quarantineDir: quarantineRoot },
+      });
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds: [folderId], keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+      });
+      const group = scan.json().exactGroups[0];
+      const keeper = group.tracks.find((entry: { track: { fileName: string } }) => entry.track.fileName === 'Song.flac').track;
+      const selected = group.tracks.find((entry: { track: { fileName: string } }) => entry.track.fileName === 'song.mp3').track;
+      const quarantine = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: {
+          keeperTrackIds: [keeper.id],
+          items: [{
+            trackId: selected.id,
+            keeperTrackId: keeper.id,
+            expectedFileSizeBytes: selected.fileSizeBytes,
+            expectedModifiedAtMs: selected.modifiedAtMs,
+            keeperExpectedFileSizeBytes: keeper.fileSizeBytes,
+            keeperExpectedModifiedAtMs: keeper.modifiedAtMs,
+          }],
+        },
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      expect(quarantine.json().items[0].sidecars).toMatchObject([{ status: 'MOVED' }]);
+      expect(fs.existsSync(path.join(folderRoot, 'song.lrc'))).toBe(false);
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('preserves a nested registered folder root during empty-directory cleanup', async () => {
+    const fixture = await createMultipleDuplicateFixture({
+      duplicatePaths: ['Album/Sub/signal.flac'],
+      nestedRoot: 'Album',
+      nestedRootAlias: true,
+    });
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: { ...fixture.payloadFor(fixture.duplicates), cleanupEmptyDirs: true },
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      expect(fs.existsSync(path.join(fixture.duplicateRoot, 'Album'))).toBe(true);
+      const folders = await fixture.bundle.app.inject({ method: 'GET', url: '/api/local-folders' });
+      expect(folders.json().some((folder: { id: string }) => folder.id === fixture.nestedFolderId)).toBe(true);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('indexes a restored path beyond the normal scan cap and refreshes folder statistics', async () => {
+    const previousLimit = process.env.LOCAL_FOLDER_MAX_SCAN_FILES;
+    const fixture = await createMultipleDuplicateFixture({ duplicatePaths: ['a-first.flac', 'z-target.flac'] });
+    try {
+      const target = fixture.duplicates.find((track: {
+        id: string;
+        fileSizeBytes: number;
+        modifiedAtMs: number;
+        relativePath: string;
+      }) => track.relativePath === 'z-target.flac')!;
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payloadFor([target]),
+      });
+      process.env.LOCAL_FOLDER_MAX_SCAN_FILES = '1';
+      const restore = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/restore`, payload: {},
+      });
+      expect(restore.statusCode, restore.body).toBe(200);
+      const tracks = await fixture.bundle.app.inject({
+        method: 'GET', url: `/api/local-folders/${fixture.duplicateFolderId}/tracks`,
+      });
+      expect(tracks.json().tracks.map((track: { fileName: string }) => track.fileName).sort())
+        .toEqual(['a-first.flac', 'z-target.flac']);
+      const folders = await fixture.bundle.app.inject({ method: 'GET', url: '/api/local-folders' });
+      expect(folders.json().find((folder: { id: string }) => folder.id === fixture.duplicateFolderId).trackCount).toBe(2);
+    } finally {
+      if (previousLimit === undefined) delete process.env.LOCAL_FOLDER_MAX_SCAN_FILES;
+      else process.env.LOCAL_FOLDER_MAX_SCAN_FILES = previousLimit;
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('canonicalizes case aliases but keeps distinct case-sensitive entries separate', async () => {
+    const dataDir = tempDir('tunesync-quarantine-case-alias-data-');
+    const folderRoot = tempDir('tunesync-quarantine-case-alias-library-');
+    const aliasRoot = path.join(os.tmpdir(), `tunesync-quarantine-case-alias-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const quarantineRoot = tempDir('tunesync-quarantine-case-alias-target-');
+    const audio = buildFlac('Signal');
+    fs.writeFileSync(path.join(folderRoot, 'Song.flac'), audio);
+    fs.writeFileSync(path.join(folderRoot, 'song.flac'), audio);
+    const names = fs.readdirSync(folderRoot);
+    const caseSensitive = names.includes('Song.flac') && names.includes('song.flac');
+    fs.symlinkSync(folderRoot, aliasRoot, 'dir');
+    tempDirs.push(aliasRoot);
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const actualFolder = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Actual', folderPath: folderRoot },
+      });
+      const aliasFolder = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Alias', folderPath: aliasRoot },
+      });
+      const actualFolderId = actualFolder.json().folder.id as string;
+      const aliasFolderId = aliasFolder.json().folder.id as string;
+      await bundle.app.inject({
+        method: 'PUT', url: '/api/local-folders/settings', payload: { quarantineDir: quarantineRoot },
+      });
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds: [actualFolderId, aliasFolderId], keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+      });
+      const group = scan.json().exactGroups[0];
+      const keeperName = caseSensitive ? 'Song.flac' : names[0]!;
+      const selectedName = caseSensitive ? 'song.flac' : (keeperName === 'Song.flac' ? 'song.flac' : 'Song.flac');
+      const keeper = group.tracks.find((entry: { track: { folderId: string; fileName: string } }) =>
+        entry.track.folderId === actualFolderId && entry.track.fileName === keeperName,
+      ).track;
+      const selected = group.tracks.find((entry: { track: { folderId: string; fileName: string } }) =>
+        entry.track.folderId === aliasFolderId && entry.track.fileName === keeperName,
+      ).track;
+      if (!caseSensitive) {
+        bundle.ctx.sqlite.prepare(
+          'UPDATE local_music_tracks SET relative_path = ?, file_name = ? WHERE id = ?',
+        ).run(selectedName, selectedName, selected.id);
+      } else {
+        const lowerSelected = group.tracks.find((entry: { track: { folderId: string; fileName: string } }) =>
+          entry.track.folderId === aliasFolderId && entry.track.fileName === selectedName,
+        ).track;
+        selected.id = lowerSelected.id;
+        selected.fileSizeBytes = lowerSelected.fileSizeBytes;
+        selected.modifiedAtMs = lowerSelected.modifiedAtMs;
+      }
+      const quarantine = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: {
+          keeperTrackIds: [keeper.id],
+          items: [{
+            trackId: selected.id,
+            keeperTrackId: keeper.id,
+            expectedFileSizeBytes: selected.fileSizeBytes,
+            expectedModifiedAtMs: selected.modifiedAtMs,
+            keeperExpectedFileSizeBytes: keeper.fileSizeBytes,
+            keeperExpectedModifiedAtMs: keeper.modifiedAtMs,
+          }],
+        },
+      });
+      if (caseSensitive) {
+        expect(quarantine.statusCode, quarantine.body).toBe(200);
+        expect(quarantine.json().items[0].status).toBe('MOVED');
+        expect(fs.existsSync(path.join(folderRoot, 'Song.flac'))).toBe(true);
+        expect(fs.existsSync(path.join(folderRoot, 'song.flac'))).toBe(false);
+      } else {
+        expect(quarantine.statusCode).toBe(400);
+        expect(fs.existsSync(path.join(folderRoot, keeperName))).toBe(true);
+      }
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('rejects a selected item found in the full keeper set even when it is not an item keeper', async () => {
+    const fixture = await createQuarantineFixture();
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: {
+          ...fixture.payload,
+          keeperTrackIds: [fixture.keeperTrack.id, fixture.duplicateTrack.id],
+        },
+      });
+      expect(response.statusCode).toBe(400);
+      expect(fs.existsSync(fixture.duplicatePath)).toBe(true);
+      const history = await fixture.bundle.app.inject({ method: 'GET', url: '/api/local-folders/operations' });
+      expect(history.json().batches).toHaveLength(0);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('keeps health requests responsive and rejects overlapping mutations for one batch', async () => {
+    const duplicatePaths = Array.from({ length: 80 }, (_, index) => `tracks/track-${String(index).padStart(3, '0')}.flac`);
+    const fixture = await createMultipleDuplicateFixture({ duplicatePaths });
+    try {
+      let quarantineFinished = false;
+      const quarantinePromise = fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: fixture.payloadFor(fixture.duplicates),
+      }).then((response) => {
+        quarantineFinished = true;
+        return response;
+      });
+      await yieldImmediate();
+      const health = await fixture.bundle.app.inject({ method: 'GET', url: '/api/health' });
+      expect(health.statusCode).toBe(200);
+      expect(quarantineFinished).toBe(false);
+      const quarantine = await quarantinePromise;
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      const batchId = quarantine.json().batch.id as string;
+
+      let restoreFinished = false;
+      const restorePromise = fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${batchId}/restore`, payload: {},
+      }).then((response) => {
+        restoreFinished = true;
+        return response;
+      });
+      await yieldImmediate();
+      const overlappingRestore = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${batchId}/restore`, payload: {},
+      });
+      expect(overlappingRestore.statusCode).toBe(409);
+      expect(restoreFinished).toBe(false);
+      const restore = await restorePromise;
+      expect(restore.statusCode, restore.body).toBe(200);
+
+      const scan = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: {
+          folderIds: [fixture.keeperFolderId, fixture.duplicateFolderId],
+          keepStrategy: 'FOLDER_PRIORITY',
+          refreshBeforeScan: false,
+        },
+      });
+      const group = scan.json().exactGroups[0];
+      const keeper = group.tracks.find((entry: { track: { id: string } }) => entry.track.id === group.keeperTrackId).track;
+      const duplicateTracks = group.tracks
+        .filter((entry: { track: { folderId: string } }) => entry.track.folderId === fixture.duplicateFolderId)
+        .map((entry: { track: { id: string; fileSizeBytes: number; modifiedAtMs: number } }) => entry.track);
+      const secondQuarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: {
+          keeperTrackIds: [keeper.id],
+          items: duplicateTracks.map((track: { id: string; fileSizeBytes: number; modifiedAtMs: number }) => ({
+            trackId: track.id,
+            keeperTrackId: keeper.id,
+            expectedFileSizeBytes: track.fileSizeBytes,
+            expectedModifiedAtMs: track.modifiedAtMs,
+            keeperExpectedFileSizeBytes: keeper.fileSizeBytes,
+            keeperExpectedModifiedAtMs: keeper.modifiedAtMs,
+          })),
+        },
+      });
+      expect(secondQuarantine.statusCode, secondQuarantine.body).toBe(200);
+      const secondBatchId = secondQuarantine.json().batch.id as string;
+      let purgeFinished = false;
+      const purgePromise = fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${secondBatchId}/purge`,
+        payload: { confirm: true },
+      }).then((response) => {
+        purgeFinished = true;
+        return response;
+      });
+      await yieldImmediate();
+      const overlappingPurge = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${secondBatchId}/purge`,
+        payload: { confirm: true },
+      });
+      expect(overlappingPurge.statusCode).toBe(409);
+      expect(purgeFinished).toBe(false);
+      const purge = await purgePromise;
+      expect(purge.statusCode, purge.body).toBe(200);
+    } finally {
+      await fixture.bundle.app.close();
     }
   });
 });

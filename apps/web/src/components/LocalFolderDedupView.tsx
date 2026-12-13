@@ -185,6 +185,14 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
   const selectedQuarantine = useMemo(() => {
     const byTrackId = new Map<string, LocalFolderDedupQuarantineInput['items'][number]>();
     const conflicts = new Set<string>();
+    const allGroups = result ? [...result.exactGroups, ...result.fuzzyGroups] : [];
+    const allKeepers = allGroups.flatMap((group) => {
+      const keeperTrackId = (selections[group.id] ?? { keeperTrackId: group.keeperTrackId }).keeperTrackId;
+      const keeper = getKeeperEntry(group, keeperTrackId);
+      return keeper ? [keeper] : [];
+    });
+    const allKeeperIds = new Set(allKeepers.map((keeper) => keeper.track.id));
+    const allKeeperEntryKeys = new Set(allKeepers.map((keeper) => keeper.entryKey));
     for (const group of groups) {
       const selection = selections[group.id] ?? {
         keeperTrackId: group.keeperTrackId,
@@ -195,8 +203,12 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
       const keeper = getKeeperEntry(group, selection.keeperTrackId);
       if (!keeper) continue;
       const selectedIds = new Set(selection.selectedTrackIds);
-      for (const entry of uniquePhysicalEntries(group, selection.keeperTrackId)) {
-        if (!selectedIds.has(entry.track.id) || entry.track.id === selection.keeperTrackId || entry.isHardlink) continue;
+      for (const entry of group.tracks) {
+        if (!selectedIds.has(entry.track.id) || entry.track.id === selection.keeperTrackId) continue;
+        if (entry.entryKey === keeper.entryKey) {
+          conflicts.add(entry.track.id);
+          continue;
+        }
         const item = {
           trackId: entry.track.id,
           keeperTrackId: keeper.track.id,
@@ -210,15 +222,38 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
         else if (!previous) byTrackId.set(entry.track.id, item);
       }
     }
-    const keeperIds = new Set([...byTrackId.values()].map((item) => item.keeperTrackId));
+    const selectedIdsByEntry = new Map<string, string>();
+    for (const group of groups) {
+      const selection = selections[group.id] ?? {
+        keeperTrackId: group.keeperTrackId,
+        selectedTrackIds: group.tracks
+          .filter((entry) => entry.defaultSelectedForQuarantine)
+          .map((entry) => entry.track.id),
+      };
+      for (const entry of group.tracks) {
+        if (!selection.selectedTrackIds.includes(entry.track.id) || !byTrackId.has(entry.track.id)) continue;
+        if (allKeeperEntryKeys.has(entry.entryKey)) {
+          conflicts.add(entry.track.id);
+          continue;
+        }
+        const previous = selectedIdsByEntry.get(entry.entryKey);
+        if (previous && previous !== entry.track.id) {
+          conflicts.add(previous);
+          conflicts.add(entry.track.id);
+        } else {
+          selectedIdsByEntry.set(entry.entryKey, entry.track.id);
+        }
+      }
+    }
     for (const trackId of byTrackId.keys()) {
-      if (keeperIds.has(trackId)) conflicts.add(trackId);
+      if (allKeeperIds.has(trackId)) conflicts.add(trackId);
     }
     return {
       items: [...byTrackId.values()].filter((item) => !conflicts.has(item.trackId)),
+      keeperTrackIds: [...allKeeperIds],
       conflictCount: conflicts.size,
     };
-  }, [groups, selections]);
+  }, [groups, result, selections]);
 
   const scan = async () => {
     if (selectedFolderIds.length === 0 || scanning) return;
@@ -245,6 +280,7 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
     setQuarantining(true);
     try {
       const result = await api.quarantineLocalFolderDuplicates({
+        keeperTrackIds: selectedQuarantine.keeperTrackIds,
         items: selectedQuarantine.items,
         includeSidecars,
         cleanupEmptyDirs,
@@ -267,7 +303,10 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
 
   const changeKeeper = (group: LocalFolderDedupGroupDto, keeperTrackId: string) => {
     setSelections((current) => {
-      const selectedTrackIds = defaultSelectedTrackIds(group, keeperTrackId);
+      const selectedTrackIds = [...new Set([
+        ...defaultSelectedTrackIds(group, keeperTrackId),
+        ...(current[group.id]?.selectedTrackIds ?? []).filter((trackId) => trackId !== keeperTrackId),
+      ])];
       return {
         ...current,
         [group.id]: { keeperTrackId, selectedTrackIds },
@@ -542,7 +581,7 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
                             ? keeperEntry.inodeKey === entry.inodeKey
                             : selection.keeperTrackId === group.keeperTrackId && entry.isHardlink
                         );
-                        const isSelected = selectedTrackIds.has(track.id) && !isKeeper && !isHardlink;
+                        const isSelected = selectedTrackIds.has(track.id) && !isKeeper;
                         return (
                           <div key={track.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:gap-3">
                             <label className="flex min-w-0 flex-1 items-start gap-2 cursor-pointer">
@@ -577,7 +616,7 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
                               <input
                                 type="checkbox"
                                 checked={isSelected}
-                                disabled={isKeeper || isHardlink}
+                                disabled={isKeeper}
                                 onChange={(event) => toggleSelected(group, track.id, event.target.checked)}
                                 className="accent-blue-600"
                               />

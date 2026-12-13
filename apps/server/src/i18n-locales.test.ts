@@ -215,6 +215,15 @@ describe('Web UI i18n Locale Packs', () => {
       '跳过无法解析的目录 /music/unresolved',
       '跳过无法校验的目录 /music/unreadable: EACCES',
       '跳过无权限目录 /music/private: EACCES',
+      '重复曲目所在目录已消失，已跳过隔离。',
+      '重复曲目文件已消失，已跳过隔离。',
+      '保留曲目无法访问（EACCES），已跳过隔离。',
+      '保留曲目所在目录无法访问（EACCES），已跳过隔离。',
+      '重复曲目与保留曲目已指向同一物理目录项，已跳过隔离。',
+      '隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。',
+      '隔离音频已清除；剩余伴随文件仍可恢复或清除。',
+      '文件操作批次正在修改，请稍后重试',
+      '隔离曲目的保留曲目集合不完整',
     ];
     for (const message of localFolderErrors) {
       const en = localizeAlertMessage(message, true);
@@ -237,5 +246,7 @@ describe('Web UI i18n Locale Packs', () => {
     expect(localizeAlertMessage('3 track(s) changed or could not be read while calculating duplicate hashes.', false))
       .toBe('计算重复曲目哈希时有 3 首曲目已更改或无法读取，已跳过。');
     expect(localizeAlertMessage('扫描超过单目录上限 25000 首曲目，已截断；未访问曲目索引已保留。', true)).toBe('Scan exceeded the per-folder limit of 25000 tracks and was truncated; unvisited track indexes were preserved.');
+    expect(localizeAlertMessage('恢复后索引刷新失败（lfold_1）：本地音乐目录正在扫描，请稍后重试', true))
+      .toBe('Index refresh after restore failed for lfold_1: This local music folder is already being scanned; try again later');
   });
 });
