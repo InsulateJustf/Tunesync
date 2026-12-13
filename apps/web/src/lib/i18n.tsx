@@ -1136,6 +1136,10 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   'YouTube Music 新建歌单失败：未返回歌单 ID，请检查 Cookie 是否有效': 'Failed to create YouTube Music playlist: no ID returned; check your cookie',
 };
 
+const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
+  // English canonical local organization messages are localized here for Chinese users.
+};
+
 /**
  * Central localizer for backend API responses, errors, toasts, and inline AlertBanners.
  * Covers exact backend messages, parameterized templates, and delegates to domain localizers.
@@ -1155,7 +1159,7 @@ export function localizeAlertMessage(
   if (hashDedupWarning) return isEn
     ? `Skipped ${hashDedupWarning[1]} track(s) that changed or could not be read while calculating duplicate hashes.`
     : `计算重复曲目哈希时有 ${hashDedupWarning[1]} 首曲目已更改或无法读取，已跳过。`;
-  if (!isEn) return raw;
+  if (!isEn) return EXACT_ALERT_TRANSLATIONS_ZH[trimmed] ?? raw;
 
   const exact = EXACT_ALERT_TRANSLATIONS[trimmed];
   if (exact) return exact;

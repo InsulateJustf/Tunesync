@@ -70,6 +70,9 @@ import type {
   LocalFolderDedupScanInput,
   LocalFolderDedupScanResultDto,
   LocalFolderDedupQuarantineInput,
+  LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizePreviewInput,
+  LocalFolderOrganizePreviewResultDto,
   LocalFileOperationDetailDto,
   LocalFileOperationListDto,
   LocalFileOperationMutationDto,
@@ -1478,6 +1481,16 @@ export const api = {
     }),
   quarantineLocalFolderDuplicates: (body: LocalFolderDedupQuarantineInput) =>
     requestAsync<LocalFileOperationMutationDto>('/api/local-folders/dedup/quarantine', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  previewLocalFolderOrganize: (body: LocalFolderOrganizePreviewInput) =>
+    requestAsync<LocalFolderOrganizePreviewResultDto>('/api/local-folders/organize/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  executeLocalFolderOrganize: (body: LocalFolderOrganizeExecuteInput) =>
+    requestAsync<LocalFileOperationMutationDto>('/api/local-folders/organize/execute', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
