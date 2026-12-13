@@ -481,13 +481,11 @@ export class LocalFolderDedupService {
           cluster.push(candidateIndex);
           assignedNodes.add(candidateIndex);
         }
-        if (cluster.length > 1) {
-          const group: IndexedTrack[] = [];
-          for (const memberIndex of cluster) {
-            for (const indexed of nodes[memberIndex]!.tracks) group.push(indexed);
-          }
-          fuzzyGroups.push(makeGroup('FUZZY', group, versionBucket));
+        const group: IndexedTrack[] = [];
+        for (const memberIndex of cluster) {
+          for (const indexed of nodes[memberIndex]!.tracks) group.push(indexed);
         }
+        if (group.length > 1) fuzzyGroups.push(makeGroup('FUZZY', group, versionBucket));
         if ((index + 1) % 100 === 0) await setImmediate();
       }
     }

@@ -640,6 +640,36 @@ describe('local folder dedup scan', () => {
     }
   });
 
+  it('keeps a compressed same-title identity when it contains multiple file formats', async () => {
+    const dataDir = tempDir('tunesync-dedup-compressed-identity-data-');
+    const flacRoot = tempDir('tunesync-dedup-compressed-identity-flac-');
+    const mp3Root = tempDir('tunesync-dedup-compressed-identity-mp3-');
+    fs.writeFileSync(path.join(flacRoot, 'signal.flac'),
+      buildFlac({ TITLE: 'Signal', ARTIST: 'Northstar' }, 180));
+    fs.writeFileSync(path.join(mp3Root, 'signal.mp3'),
+      buildMp3({ TIT2: 'Signal', TPE1: 'Northstar', TLEN: '180000' }));
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const folderIds: string[] = [];
+      for (const [name, folderPath] of [['Lossless', flacRoot], ['Portable', mp3Root]]) {
+        const created = await bundle.app.inject({
+          method: 'POST', url: '/api/local-folders', payload: { name, folderPath },
+        });
+        folderIds.push(created.json().folder.id as string);
+      }
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds, keepStrategy: 'QUALITY_FIRST', refreshBeforeScan: false },
+      });
+      expect(scan.statusCode, scan.body).toBe(200);
+      expect(scan.json().fuzzyGroups).toHaveLength(1);
+      expect(scan.json().fuzzyGroups[0].versionBucket).toBe('MAIN');
+      expect(scan.json().fuzzyGroups[0].tracks).toHaveLength(2);
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
   it('keeps three bilingual variants from joining when Chinese and English titles disagree', async () => {
     const dataDir = tempDir('tunesync-dedup-bilingual-complete-data-');
     const roots = [
