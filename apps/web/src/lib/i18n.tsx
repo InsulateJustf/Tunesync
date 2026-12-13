@@ -1157,6 +1157,8 @@ const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
   'Multiple organize items target the same path': '多首待整理曲目的目标路径相同',
   'A physical source file was selected more than once': '同一实际源文件被重复选择',
   'The source Local Music Folder no longer exists': '源本地音乐目录已不存在',
+  'The original Local Music Folder no longer exists': '原本地音乐目录已不存在',
+  'Unable to resolve the organize move dependency cycle': '无法规划整理移动中的循环依赖',
   'The staged track could not be placed; its owned stage file has been preserved for Restore.': '暂存曲目无法移至目标路径，已保留暂存文件以便恢复。',
   'The target path became occupied; the existing file was not overwritten.': '目标路径已被占用，未覆盖现有文件。',
   'The source track changed or disappeared after preview; it was not moved.': '预览后源曲目已变化或消失，未执行移动。',
@@ -1200,6 +1202,7 @@ export function localizeAlertMessage(
     }
     return text
       .replace(/Unsupported template variable: <([^>]+)>/g, '不支持的模板变量：<$1>')
+      .replace(/Cannot inspect target directory: (.+)/g, '无法检查目标目录：$1')
       .replace(/Unable to stage (.+) safely during Restore \(([^)]+)\)\./g, '恢复时无法安全暂存 $1（$2）。')
       .replace(/Unable to stage (.+) safely \(([^)]+)\)\./g, '无法安全暂存 $1（$2）。')
       .replace(/The track move failed \(([^)]+)\)\./g, '曲目移动失败（$1）。')

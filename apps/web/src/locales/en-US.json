@@ -1560,6 +1560,8 @@
   "localFolders.organize.previewAction": "Preview paths",
   "localFolders.organize.previewCounts": "{{ready}} ready of {{total}} track(s)",
   "localFolders.organize.previewTitle": "Organization preview",
+  "localFolders.organize.warningsTitle": "Organization warnings",
+  "localFolders.organize.confirmReadyCount": "Move {{count}} ready track(s) without overwriting existing files.",
   "localFolders.organize.previewing": "Building preview...",
   "localFolders.organize.registerTarget": "Add an unregistered target folder and index it after moving",
   "localFolders.organize.skipMissingCoreTags": "Skip tracks with neither an embedded title nor an artist/album-artist tag",

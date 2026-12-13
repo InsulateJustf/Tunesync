@@ -1560,6 +1560,8 @@
   "localFolders.organize.previewAction": "预览路径",
   "localFolders.organize.previewCounts": "{{total}} 首曲目中有 {{ready}} 首就绪",
   "localFolders.organize.previewTitle": "整理预览",
+  "localFolders.organize.warningsTitle": "整理告警",
+  "localFolders.organize.confirmReadyCount": "将移动 {{count}} 首就绪曲目，不覆盖已有文件。",
   "localFolders.organize.previewing": "正在生成预览…",
   "localFolders.organize.registerTarget": "移动完成后将未注册的目标目录添加到本地目录并建立索引",
   "localFolders.organize.skipMissingCoreTags": "跳过既没有内嵌标题、也没有艺人或专辑艺人标签的曲目",
