@@ -378,6 +378,27 @@ export class LocalMusicFolderService {
     return { quarantineDir: this.readQuarantineDir() };
   }
 
+  getQuarantineDirectoryForOperation(): string {
+    const configuredPath = this.readQuarantineDir();
+    if (!configuredPath) throw new LocalFolderError('请先配置隔离目录', 400);
+    const candidate = path.resolve(configuredPath);
+    this.assertQuarantineDoesNotOverlap(candidate);
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      const canonicalPath = fs.realpathSync(candidate);
+      if (!fs.statSync(canonicalPath).isDirectory()) throw new Error('Not a directory');
+      this.assertQuarantineDoesNotOverlap(canonicalPath);
+      const probePath = path.join(canonicalPath, `.tunesync-write-test-${crypto.randomBytes(8).toString('hex')}`);
+      const fd = fs.openSync(probePath, 'wx', 0o600);
+      fs.closeSync(fd);
+      fs.unlinkSync(probePath);
+      return canonicalPath;
+    } catch (err) {
+      if (err instanceof LocalFolderError) throw err;
+      throw new LocalFolderError(`隔离目录不可写或路径无效：${err instanceof Error ? err.message : String(err)}`, 400);
+    }
+  }
+
   setQuarantineDir(inputPath: string): LocalMusicFolderSettingsDto {
     const candidate = path.resolve(inputPath.trim());
     this.assertQuarantineDoesNotOverlap(candidate);

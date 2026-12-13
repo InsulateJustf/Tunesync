@@ -259,6 +259,47 @@ CREATE TABLE IF NOT EXISTS local_music_tracks (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_local_music_tracks_folder_relpath
   ON local_music_tracks(folder_id, relative_path);
 
+CREATE TABLE IF NOT EXISTS local_file_op_batches (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  transfer_mode TEXT NOT NULL DEFAULT 'MOVE',
+  status TEXT NOT NULL,
+  target_root_path TEXT,
+  options_json TEXT NOT NULL DEFAULT '{}',
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  total_items INTEGER NOT NULL DEFAULT 0,
+  moved_count INTEGER NOT NULL DEFAULT 0,
+  skipped_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  restored_count INTEGER NOT NULL DEFAULT 0,
+  purged_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_local_file_op_batches_created_at
+  ON local_file_op_batches(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS local_file_op_items (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL REFERENCES local_file_op_batches(id) ON DELETE CASCADE,
+  folder_id TEXT REFERENCES local_music_folders(id) ON DELETE SET NULL,
+  folder_name TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  keeper_path TEXT,
+  file_size_bytes INTEGER NOT NULL,
+  modified_at_ms REAL NOT NULL,
+  content_sha256 TEXT,
+  inode_key TEXT,
+  sidecars_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL,
+  error_message TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_local_file_op_items_batch_id
+  ON local_file_op_items(batch_id);
+
 CREATE TABLE IF NOT EXISTS media_music_classifications (
   track_key TEXT PRIMARY KEY,
   platform TEXT NOT NULL,

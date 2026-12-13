@@ -2,6 +2,10 @@ import type { FastifyInstance } from 'fastify';
 import {
   CreateLocalMusicFolderSchema,
   LocalFolderDedupScanSchema,
+  LocalFolderDedupQuarantineSchema,
+  LocalFileOperationItemSelectionSchema,
+  LocalFileOperationListQuerySchema,
+  LocalFileOperationPurgeSchema,
   LocalMusicFolderTracksQuerySchema,
   MatchPlaylistToLocalFolderSchema,
   ReorderLocalMusicFoldersSchema,
@@ -12,12 +16,14 @@ import {
   type LocalMusicFolderService,
 } from '../core/local-folder.js';
 import type { LocalFolderDedupService } from '../core/local-folder-dedup.js';
+import type { LocalFileOpsService } from '../core/local-file-ops.js';
 import { runMaybeAsync } from '../core/async-jobs.js';
 
 export function registerLocalFolderRoutes(
   app: FastifyInstance,
   localFolderService: LocalMusicFolderService,
   localFolderDedupService: LocalFolderDedupService,
+  localFileOpsService: LocalFileOpsService,
 ): void {
   app.get('/api/local-folders/settings', async (_req, reply) => {
     try {
@@ -68,6 +74,53 @@ export function registerLocalFolderRoutes(
         getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
       },
     );
+  });
+
+  app.post('/api/local-folders/dedup/quarantine', async (req, reply) => {
+    const parsed = LocalFolderDedupQuarantineSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: '去重隔离参数无效', details: parsed.error.flatten() });
+    }
+    return runMaybeAsync(req, reply, 'local-folder-dedup-quarantine', () =>
+      localFileOpsService.quarantineDuplicates(parsed.data), {
+      getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+    });
+  });
+
+  app.get('/api/local-folders/operations', async (req, reply) => {
+    const parsed = LocalFileOperationListQuerySchema.safeParse(req.query ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: '操作历史查询参数无效' });
+    return localFileOpsService.listOperations(parsed.data.limit);
+  });
+
+  app.get('/api/local-folders/operations/:batchId', async (req, reply) => {
+    const { batchId } = req.params as { batchId: string };
+    try {
+      return localFileOpsService.getOperation(batchId);
+    } catch (err) {
+      if (err instanceof LocalFolderError) return reply.code(err.statusCode).send({ error: err.message });
+      throw err;
+    }
+  });
+
+  app.post('/api/local-folders/operations/:batchId/restore', async (req, reply) => {
+    const { batchId } = req.params as { batchId: string };
+    const parsed = LocalFileOperationItemSelectionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: '恢复操作参数无效', details: parsed.error.flatten() });
+    return runMaybeAsync(req, reply, `local-folder-operation-restore:${batchId}`, () =>
+      localFileOpsService.restoreBatchItems(batchId, parsed.data.itemIds), {
+      getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+    });
+  });
+
+  app.post('/api/local-folders/operations/:batchId/purge', async (req, reply) => {
+    const { batchId } = req.params as { batchId: string };
+    const parsed = LocalFileOperationPurgeSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: '彻底清除操作必须明确确认', details: parsed.error.flatten() });
+    return runMaybeAsync(req, reply, `local-folder-operation-purge:${batchId}`, () =>
+      localFileOpsService.purgeQuarantineItems(batchId, parsed.data), {
+      getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+    });
   });
 
   app.get('/api/local-folders', async () => {

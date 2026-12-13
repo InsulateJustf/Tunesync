@@ -867,6 +867,40 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   '本地音乐目录不存在': 'Local music folder not found',
   '所选本地音乐目录不存在': 'Selected local music folder not found',
   '本地去重扫描参数无效': 'Invalid local deduplication scan parameters',
+  '去重隔离参数无效': 'Invalid deduplication quarantine parameters',
+  '操作历史查询参数无效': 'Invalid operation history query parameters',
+  '恢复操作参数无效': 'Invalid restore parameters',
+  '彻底清除操作必须明确确认': 'Permanent purge requires explicit confirmation',
+  '请先配置隔离目录': 'Configure a quarantine directory first',
+  '隔离路径不是文件夹': 'The quarantine path is not a directory',
+  '文件操作批次不存在': 'File operation batch not found',
+  '此批次类型不支持恢复': 'This batch type cannot be restored',
+  '仅隔离批次可以彻底清除': 'Only quarantine batches can be purged',
+  '操作明细不属于此批次': 'An operation item does not belong to this batch',
+  '曲目真实路径超出本地音乐目录': 'The real track path is outside its local music folder',
+  '文件在操作过程中已消失。': 'The file disappeared during the operation.',
+  '磁盘 I/O 错误，TuneSync 未继续操作该文件。': 'A disk I/O error occurred; TuneSync stopped operating on this file.',
+  '不能将任何保留曲目列入隔离名单': 'A keeper cannot be included in the quarantine selection',
+  '不能隔离与保留曲目相同的物理目录项': 'A physical directory entry shared with a keeper cannot be quarantined',
+  '同一物理曲目不能重复列入隔离名单': 'A physical track cannot appear more than once in a quarantine batch',
+  '隔离曲目或保留曲目已不在索引中': 'A selected duplicate or keeper is no longer indexed',
+  '隔离目标路径无效': 'Invalid quarantine target path',
+  '索引曲目路径无效': 'Invalid indexed track path',
+  '索引曲目路径超出本地音乐目录': 'Indexed track path is outside its local music folder',
+  '目标目录超出允许根目录': 'Target directory is outside the allowed root',
+  '目标路径中的目录组件不是文件夹': 'A target path component is not a directory',
+  '目标目录解析后超出允许根目录': 'Resolved target directory is outside the allowed root',
+  '隔离文件路径超出批次隔离目录': 'Quarantine file path is outside its batch root',
+  '伴随文件路径超出批次隔离目录': 'Sidecar path is outside its batch root',
+  '伴随文件恢复路径超出本地音乐目录': 'Sidecar restore path is outside its local music folder',
+  '隔离音频文件已缺失。': 'The quarantined audio file is missing.',
+  '原始路径已有新文件，未覆盖。': 'A newer file exists at the original path; it was not overwritten.',
+  '原始本地音乐目录已移除，无法安全恢复。': 'The original local music folder is no longer registered; restore was skipped.',
+  '待清除路径超出批次隔离目录': 'Purge path is outside its batch quarantine root',
+  '无法验证待清除文件的真实路径': 'Unable to verify the real path of a file selected for purge',
+  '待清除文件的真实路径超出批次隔离目录': 'A file selected for purge resolves outside its batch quarantine root',
+  '隔离文件真实路径超出批次隔离目录': 'A quarantine file resolves outside its batch root',
+  '无法验证隔离文件的真实路径': 'Unable to verify the real path of a quarantined file',
 
   // Auth & Security
   '请输入访问密码': 'Please enter the access password',
@@ -1141,6 +1175,22 @@ export function localizeAlertMessage(
     .replace(/暂不支持更新平台\s*(\S+)/g, 'Updating platform $1 is not supported')
     .replace(/源账号不存在:\s*(.+)/g, 'Source account not found: $1')
     .replace(/目标账号不存在:\s*(.+)/g, 'Target account not found: $1')
+    .replace(/文件操作失败（([^）]+)）：.*/g, 'File operation failed ($1).')
+    .replace(/文件系统拒绝此操作（([^）]+)）。/g, 'The file system denied the operation ($1).')
+    .replace(/伴随文件迁移失败（([^）]+)）：(.+)/g, 'Sidecar move failed ($2; $1).')
+    .replace(/伴随文件在迁移时发生变化，已跳过：(.+)/g, 'Skipped the sidecar because it changed during quarantine: $1')
+    .replace(/伴随文件恢复失败（([^）]+)）：(.+)/g, 'Sidecar restore failed ($2; $1).')
+    .replace(/伴随文件在恢复时发生变化，已跳过：(.+)/g, 'Skipped the sidecar because it changed during restore: $1')
+    .replace(/隔离伴随文件已缺失：(.+)/g, 'The quarantined sidecar is missing: $1')
+    .replace(/伴随文件目标已存在，未覆盖现有文件：(.+)/g, 'Sidecar destination already exists; left untouched: $1')
+    .replace(/伴随文件恢复目标已存在，未覆盖：(.+)/g, 'Sidecar restore destination already exists; left untouched: $1')
+    .replace(/恢复后索引刷新失败（([^）]+)）：(.+)/g, 'Index refresh after restore failed for $1: $2')
+    .replace(/隔离目标已存在，未覆盖现有文件。/g, 'Quarantine destination already exists; the existing file was left untouched.')
+    .replace(/重复文件在隔离落位时发生变化，已跳过隔离。/g, 'Skipped the duplicate because it changed while being placed in quarantine.')
+    .replace(/重复文件(?:为空、缺失、不可读或)?自去重扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because it is empty, missing, unreadable, or changed since the deduplication scan.')
+    .replace(/保留曲目缺失、不可读、为空或自扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because its keeper is missing, unreadable, empty, or changed since the scan.')
+    .replace(/不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares the keeper inode across filesystems.')
+    .replace(/隔离音频及伴随文件均已不存在，无文件可清除。/g, 'No quarantined audio or sidecar files remain to purge.')
     .replace(/附加源账号不存在:\s*(.+)/g, 'Additional source account not found: $1')
     .replace(/同步规则不存在:\s*(.+)/g, 'Sync rule not found: $1')
     .replace(/账号不存在:\s*(.+)/g, 'Account not found: $1')

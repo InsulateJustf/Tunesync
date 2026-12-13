@@ -1698,6 +1698,44 @@ export const LocalFolderDedupScanSchema = z.object({
 });
 export type LocalFolderDedupScanInput = z.infer<typeof LocalFolderDedupScanSchema>;
 
+export const LocalFolderDedupQuarantineItemSchema = z.object({
+  trackId: z.string().trim().min(1),
+  keeperTrackId: z.string().trim().min(1),
+  expectedFileSizeBytes: z.number().int().nonnegative(),
+  expectedModifiedAtMs: z.number().finite().nonnegative(),
+  keeperExpectedFileSizeBytes: z.number().int().nonnegative(),
+  keeperExpectedModifiedAtMs: z.number().finite().nonnegative(),
+});
+export type LocalFolderDedupQuarantineItemInput = z.infer<typeof LocalFolderDedupQuarantineItemSchema>;
+
+export const LocalFolderDedupQuarantineSchema = z.object({
+  items: z.array(LocalFolderDedupQuarantineItemSchema).min(1).max(1000).refine(
+    (items) => new Set(items.map((item) => item.trackId)).size === items.length,
+    '曲目不能重复',
+  ),
+  includeSidecars: z.boolean().optional().default(true),
+  cleanupEmptyDirs: z.boolean().optional().default(false),
+});
+export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQuarantineSchema>;
+
+export const LocalFileOperationItemSelectionSchema = z.object({
+  itemIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
+    (itemIds) => new Set(itemIds).size === itemIds.length,
+    '操作明细不能重复',
+  ).optional(),
+});
+export type LocalFileOperationItemSelectionInput = z.infer<typeof LocalFileOperationItemSelectionSchema>;
+
+export const LocalFileOperationPurgeSchema = LocalFileOperationItemSelectionSchema.extend({
+  confirm: z.literal(true),
+});
+export type LocalFileOperationPurgeInput = z.infer<typeof LocalFileOperationPurgeSchema>;
+
+export const LocalFileOperationListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional().default(50),
+});
+export type LocalFileOperationListQuery = z.infer<typeof LocalFileOperationListQuerySchema>;
+
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   losslessOnly: QueryBoolSchema,

@@ -1435,6 +1435,70 @@ export interface LocalFolderDedupScanResultDto {
   exactReclaimableBytes: number;
 }
 
+export type LocalFileOperationBatchKind = 'DEDUP_QUARANTINE' | 'ORGANIZE_RENAME';
+export type LocalFileOperationTransferMode = 'MOVE' | 'COPY' | 'HARDLINK';
+export type LocalFileOperationBatchStatus = 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'INTERRUPTED' | 'FAILED';
+export type LocalFileOperationItemStatus = 'PENDING' | 'MOVED' | 'SKIPPED' | 'FAILED' | 'RESTORED' | 'PURGED';
+
+export interface LocalFileOperationBatchDto {
+  id: string;
+  kind: LocalFileOperationBatchKind;
+  transferMode: LocalFileOperationTransferMode;
+  status: LocalFileOperationBatchStatus;
+  targetRootPath: string | null;
+  options: { includeSidecars?: boolean; cleanupEmptyDirs?: boolean };
+  warnings: string[];
+  totalItems: number;
+  movedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  restoredCount: number;
+  purgedCount: number;
+  createdAt: number;
+  finishedAt: number | null;
+}
+
+export type LocalFileOperationSidecarStatus = 'MOVED' | 'RESTORED' | 'PURGED' | 'SKIPPED';
+
+export interface LocalFileOperationSidecarDto {
+  sourcePath: string;
+  targetPath: string;
+  status: LocalFileOperationSidecarStatus;
+}
+
+export interface LocalFileOperationItemDto {
+  id: string;
+  batchId: string;
+  folderId: string | null;
+  folderName: string;
+  sourcePath: string;
+  targetPath: string;
+  keeperPath: string | null;
+  fileSizeBytes: number;
+  modifiedAtMs: number;
+  contentSha256: string | null;
+  inodeKey: string | null;
+  sidecars: LocalFileOperationSidecarDto[];
+  status: LocalFileOperationItemStatus;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LocalFileOperationListDto {
+  batches: LocalFileOperationBatchDto[];
+}
+
+export interface LocalFileOperationDetailDto {
+  batch: LocalFileOperationBatchDto;
+  items: LocalFileOperationItemDto[];
+}
+
+export interface LocalFileOperationMutationDto {
+  batch: LocalFileOperationBatchDto;
+  items: LocalFileOperationItemDto[];
+}
+
 export interface MatchPlaylistToLocalFolderResultDto {
   folderId: string;
   folderName: string;

@@ -69,6 +69,11 @@ import type {
   LocalBackupFileDto,
   LocalFolderDedupScanInput,
   LocalFolderDedupScanResultDto,
+  LocalFolderDedupQuarantineInput,
+  LocalFileOperationDetailDto,
+  LocalFileOperationListDto,
+  LocalFileOperationMutationDto,
+  LocalFileOperationPurgeInput,
   LocalMusicFolderDto,
   LocalMusicFolderSettingsDto,
   LocalMusicFolderTracksResponseDto,
@@ -1471,6 +1476,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  quarantineLocalFolderDuplicates: (body: LocalFolderDedupQuarantineInput) =>
+    requestAsync<LocalFileOperationMutationDto>('/api/local-folders/dedup/quarantine', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getLocalFolderOperations: (limit = 50) =>
+    request<LocalFileOperationListDto>(`/api/local-folders/operations?limit=${limit}`),
+  getLocalFolderOperation: (batchId: string) =>
+    request<LocalFileOperationDetailDto>(`/api/local-folders/operations/${encodeURIComponent(batchId)}`),
+  restoreLocalFolderOperation: (batchId: string, itemIds?: string[]) =>
+    requestAsync<LocalFileOperationMutationDto>(
+      `/api/local-folders/operations/${encodeURIComponent(batchId)}/restore`,
+      { method: 'POST', body: JSON.stringify(itemIds ? { itemIds } : {}) },
+    ),
+  purgeLocalFolderOperation: (batchId: string, body: LocalFileOperationPurgeInput) =>
+    requestAsync<LocalFileOperationMutationDto>(
+      `/api/local-folders/operations/${encodeURIComponent(batchId)}/purge`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   getLocalFolderTracks: (
     id: string,
     params?: { q?: string; losslessOnly?: boolean; page?: number; pageSize?: number },

@@ -187,6 +187,21 @@ describe('Lightweight Multi-User / Household Spaces', () => {
       expect(denied.json().code).toBe('ADMIN_REQUIRED');
     }
 
+    for (const { url, payload } of [
+      { url: '/api/local-folders/dedup/quarantine', payload: { items: [] } },
+      { url: '/api/local-folders/operations/lopb_member/restore', payload: {} },
+      { url: '/api/local-folders/operations/lopb_member/purge', payload: { confirm: true } },
+    ]) {
+      const denied = await bundle.app.inject({
+        method: 'POST',
+        url,
+        headers: { cookie: aliceCookie },
+        payload,
+      });
+      expect(denied.statusCode).toBe(403);
+      expect(denied.json().code).toBe('ADMIN_REQUIRED');
+    }
+
     for (const restrictedPath of [
       '/api/backup/export',
       '/api/settings/notifications',

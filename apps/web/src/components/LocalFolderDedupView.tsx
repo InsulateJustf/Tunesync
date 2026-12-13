@@ -7,15 +7,17 @@ import type {
   LocalFolderDedupScope,
   LocalFolderDedupTrackDto,
   LocalFolderDedupVersionBucket,
+  LocalFolderDedupQuarantineInput,
   LocalMusicFolderDto,
 } from '@tunesync/shared';
 import { api } from '../api';
 import { localizeAlertMessage, useI18n, type TranslationKey } from '../lib/i18n';
-import { AlertBanner, Button, Pill, Switch, type SelectOption } from './ui';
+import { AlertBanner, Button, Modal, Pill, Switch, type SelectOption } from './ui';
 
 interface LocalFolderDedupViewProps {
   folders: LocalMusicFolderDto[];
   onNotify: (msg: string, isError?: boolean) => void;
+  onQuarantined?: () => void;
 }
 
 type ResultTab = 'exact' | 'fuzzy';
@@ -136,7 +138,7 @@ function getGroupReclaimableBytes(
   return reclaimableBytes;
 }
 
-export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupViewProps) {
+export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: LocalFolderDedupViewProps) {
   const { t, isEn } = useI18n();
   const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
   const initializedFolders = useRef(false);
@@ -147,6 +149,10 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
   const [selections, setSelections] = useState<Record<string, GroupSelection>>({});
   const [resultTab, setResultTab] = useState<ResultTab>('exact');
   const [versionFilter, setVersionFilter] = useState<LocalFolderDedupVersionBucket | 'ALL'>('ALL');
+  const [quarantineOpen, setQuarantineOpen] = useState(false);
+  const [includeSidecars, setIncludeSidecars] = useState(true);
+  const [cleanupEmptyDirs, setCleanupEmptyDirs] = useState(false);
+  const [quarantining, setQuarantining] = useState(false);
 
   useEffect(() => {
     if (folders.length === 0) return;
@@ -176,6 +182,44 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
     [result, selections],
   );
 
+  const selectedQuarantine = useMemo(() => {
+    const byTrackId = new Map<string, LocalFolderDedupQuarantineInput['items'][number]>();
+    const conflicts = new Set<string>();
+    for (const group of groups) {
+      const selection = selections[group.id] ?? {
+        keeperTrackId: group.keeperTrackId,
+        selectedTrackIds: group.tracks
+          .filter((entry) => entry.defaultSelectedForQuarantine)
+          .map((entry) => entry.track.id),
+      };
+      const keeper = getKeeperEntry(group, selection.keeperTrackId);
+      if (!keeper) continue;
+      const selectedIds = new Set(selection.selectedTrackIds);
+      for (const entry of uniquePhysicalEntries(group, selection.keeperTrackId)) {
+        if (!selectedIds.has(entry.track.id) || entry.track.id === selection.keeperTrackId || entry.isHardlink) continue;
+        const item = {
+          trackId: entry.track.id,
+          keeperTrackId: keeper.track.id,
+          expectedFileSizeBytes: entry.track.fileSizeBytes,
+          expectedModifiedAtMs: entry.track.modifiedAtMs,
+          keeperExpectedFileSizeBytes: keeper.track.fileSizeBytes,
+          keeperExpectedModifiedAtMs: keeper.track.modifiedAtMs,
+        };
+        const previous = byTrackId.get(entry.track.id);
+        if (previous && previous.keeperTrackId !== keeper.track.id) conflicts.add(entry.track.id);
+        else if (!previous) byTrackId.set(entry.track.id, item);
+      }
+    }
+    const keeperIds = new Set([...byTrackId.values()].map((item) => item.keeperTrackId));
+    for (const trackId of byTrackId.keys()) {
+      if (keeperIds.has(trackId)) conflicts.add(trackId);
+    }
+    return {
+      items: [...byTrackId.values()].filter((item) => !conflicts.has(item.trackId)),
+      conflictCount: conflicts.size,
+    };
+  }, [groups, selections]);
+
   const scan = async () => {
     if (selectedFolderIds.length === 0 || scanning) return;
     setScanning(true);
@@ -193,6 +237,31 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
       onNotify(err instanceof Error ? err.message : String(err), true);
     } finally {
       setScanning(false);
+    }
+  };
+
+  const quarantine = async () => {
+    if (selectedQuarantine.items.length === 0 || selectedQuarantine.conflictCount > 0 || quarantining) return;
+    setQuarantining(true);
+    try {
+      const result = await api.quarantineLocalFolderDuplicates({
+        items: selectedQuarantine.items,
+        includeSidecars,
+        cleanupEmptyDirs,
+      });
+      setQuarantineOpen(false);
+      setResult(null);
+      setSelections({});
+      onNotify(t('localFolders.dedup.quarantineFinished', {
+        moved: result.batch.movedCount,
+        skipped: result.batch.skippedCount,
+        failed: result.batch.failedCount,
+      }), result.batch.failedCount > 0);
+      onQuarantined?.();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setQuarantining(false);
     }
   };
 
@@ -375,6 +444,27 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
               </button>
             </div>
           </div>
+          <div className="flex flex-col gap-2 rounded-xl border border-slate-200 dark:border-zinc-800 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-slate-600 dark:text-zinc-300">
+              {t('localFolders.dedup.quarantineCount', { count: selectedQuarantine.items.length })}
+            </p>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={selectedQuarantine.items.length === 0 || selectedQuarantine.conflictCount > 0}
+              onClick={() => setQuarantineOpen(true)}
+            >
+              <HardDrive className="size-3.5" aria-hidden="true" />
+              {t('localFolders.dedup.quarantineAction')}
+            </Button>
+          </div>
+          {selectedQuarantine.conflictCount > 0 && (
+            <AlertBanner
+              tone="warning"
+              title={t('localFolders.dedup.selectionConflictTitle')}
+              description={t('localFolders.dedup.selectionConflictDesc', { count: selectedQuarantine.conflictCount })}
+            />
+          )}
 
           {resultTab === 'fuzzy' && (
             <div className="flex flex-wrap gap-2" aria-label={t('localFolders.dedup.versionBucketLabel')}>
@@ -509,6 +599,41 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
           )}
         </div>
       )}
+      <Modal
+        open={quarantineOpen}
+        onClose={() => setQuarantineOpen(false)}
+        title={t('localFolders.dedup.quarantineTitle')}
+        description={t('localFolders.dedup.quarantineDescription')}
+        size="md"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-700 dark:text-zinc-300">
+            {t('localFolders.dedup.quarantineCount', { count: selectedQuarantine.items.length })}
+          </p>
+          <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-zinc-300 cursor-pointer">
+            <Switch checked={includeSidecars} onChange={setIncludeSidecars} />
+            <span>{t('localFolders.dedup.includeSidecars')}</span>
+          </label>
+          <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-zinc-300 cursor-pointer">
+            <Switch checked={cleanupEmptyDirs} onChange={setCleanupEmptyDirs} />
+            <span>{t('localFolders.dedup.cleanupEmptyDirs')}</span>
+          </label>
+          <div className="flex justify-end gap-2 border-t border-slate-100 dark:border-zinc-800 pt-3">
+            <Button variant="secondary" disabled={quarantining} onClick={() => setQuarantineOpen(false)}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              variant="primary"
+              loading={quarantining}
+              disabled={selectedQuarantine.items.length === 0 || selectedQuarantine.conflictCount > 0}
+              onClick={() => void quarantine()}
+            >
+              {!quarantining && <HardDrive className="size-3.5" aria-hidden="true" />}
+              {quarantining ? t('localFolders.dedup.quarantining') : t('localFolders.dedup.quarantineConfirm')}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
