@@ -290,11 +290,12 @@ export class LocalMusicFolderService {
     }
     const rows = [];
     for (let offset = 0; offset < folderIds.length; offset += 500) {
-      rows.push(...this.ctx.db
+      const batch = this.ctx.db
         .select()
         .from(localMusicTracks)
         .where(inArray(localMusicTracks.folderId, folderIds.slice(offset, offset + 500)))
-        .all());
+        .all();
+      for (const row of batch) rows.push(row);
     }
     return rows.flatMap((row) => {
       const folderPath = folderPaths.get(row.folderId);

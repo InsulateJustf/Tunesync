@@ -37,6 +37,10 @@ const LIVE_TITLE_FALSE_POSITIVES = [
   /\blive\s+my\s+life\b/i,
   /\blive\s+is\s+life\b/i,
   /\blong\s+live\b/i,
+  /\bhow\s+do\s+i\s+live\b/i,
+  /\bwhere\s+i\s+live\b/i,
+  /\bi\s+live\b/i,
+  /\bwe\s+live\b/i,
   /\bi\s+live\s+for\b/i,
 ];
 

@@ -62,20 +62,33 @@ function initialSelections(result: LocalFolderDedupScanResultDto): Record<string
   return selections;
 }
 
-function defaultSelectedTrackIds(group: LocalFolderDedupGroupDto, keeperTrackId: string): string[] {
-  const pathsByInode = new Map<string, Set<string>>();
+function uniquePhysicalEntries(
+  group: LocalFolderDedupGroupDto,
+  preferredTrackId?: string,
+): LocalFolderDedupTrackDto[] {
+  const entriesByKey = new Map<string, LocalFolderDedupTrackDto>();
   for (const entry of group.tracks) {
-    if (!entry.inodeKey) continue;
-    const paths = pathsByInode.get(entry.inodeKey) ?? new Set<string>();
-    paths.add(entry.track.absolutePath);
-    pathsByInode.set(entry.inodeKey, paths);
+    const existing = entriesByKey.get(entry.entryKey);
+    if (!existing || entry.track.id === preferredTrackId) entriesByKey.set(entry.entryKey, entry);
   }
-  const keeper = group.tracks.find((entry) => entry.track.id === keeperTrackId);
-  return group.tracks
+  return [...entriesByKey.values()];
+}
+
+function defaultSelectedTrackIds(group: LocalFolderDedupGroupDto, keeperTrackId: string): string[] {
+  const entries = uniquePhysicalEntries(group, keeperTrackId);
+  const entriesByInode = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    if (!entry.inodeKey) continue;
+    const entryKeys = entriesByInode.get(entry.inodeKey) ?? new Set<string>();
+    entryKeys.add(entry.entryKey);
+    entriesByInode.set(entry.inodeKey, entryKeys);
+  }
+  const keeper = entries.find((entry) => entry.track.id === keeperTrackId);
+  return entries
     .filter((entry) => entry.track.id !== keeperTrackId)
     .filter((entry) => !keeper?.inodeKey || entry.inodeKey !== keeper.inodeKey)
     .filter((entry) => entry.inodeKey
-      ? (pathsByInode.get(entry.inodeKey)?.size ?? 0) === entry.linkCount
+      ? (entriesByInode.get(entry.inodeKey)?.size ?? 0) === entry.linkCount
       : entry.defaultSelectedForQuarantine)
     .map((entry) => entry.track.id);
 }
@@ -94,14 +107,15 @@ function getGroupReclaimableBytes(
 ): number {
   if (!selection) return 0;
   const selectedTrackIds = new Set(selection.selectedTrackIds);
-  const keeper = getKeeperEntry(group, selection.keeperTrackId);
-  const keeperInodeKey = keeper?.inodeKey ?? null;
+  const entries = uniquePhysicalEntries(group, selection.keeperTrackId);
+  const selectedKeeper = entries.find((entry) => entry.track.id === selection.keeperTrackId);
+  const keeperInodeKey = selectedKeeper?.inodeKey ?? null;
   const entriesByIdentity = new Map<string, LocalFolderDedupTrackDto[]>();
-  for (const entry of group.tracks) {
+  for (const entry of entries) {
     if (entry.track.id === selection.keeperTrackId) continue;
     const sameAsKeeper = keeperInodeKey && entry.inodeKey
       ? entry.inodeKey === keeperInodeKey
-      : Boolean(keeper?.isHardlink && entry.isHardlink);
+      : Boolean(selectedKeeper?.isHardlink && entry.isHardlink);
     if (sameAsKeeper) continue;
     const identity = entry.inodeKey ?? `track:${entry.track.id}`;
     const siblings = entriesByIdentity.get(identity);
@@ -111,10 +125,10 @@ function getGroupReclaimableBytes(
 
   let reclaimableBytes = 0;
   for (const entries of entriesByIdentity.values()) {
-    const distinctPaths = new Set(entries.map((entry) => entry.track.absolutePath));
+    const physicalEntries = new Set(entries.map((entry) => entry.entryKey));
     if (
       entries.every((entry) => selectedTrackIds.has(entry.track.id)) &&
-      distinctPaths.size === (entries[0]?.linkCount ?? distinctPaths.size)
+      physicalEntries.size === (entries[0]?.linkCount ?? physicalEntries.size)
     ) {
       reclaimableBytes += entries[0]?.track.fileSizeBytes ?? 0;
     }
@@ -430,7 +444,7 @@ export function LocalFolderDedupView({ folders, onNotify }: LocalFolderDedupView
                     </div>
 
                     <div className="divide-y divide-slate-100 dark:divide-zinc-800 border-y border-slate-100 dark:border-zinc-800">
-                      {group.tracks.map((entry) => {
+                      {uniquePhysicalEntries(group, selection.keeperTrackId).map((entry) => {
                         const track = entry.track;
                         const isKeeper = selection.keeperTrackId === track.id;
                         const isHardlink = entry.track.id !== selection.keeperTrackId && (

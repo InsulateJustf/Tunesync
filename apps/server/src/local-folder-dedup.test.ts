@@ -6,10 +6,10 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildServer } from './app.js';
 
-function buildFlac(tags: Record<string, string>): Buffer {
+function buildFlac(tags: Record<string, string>, durationSeconds = 180): Buffer {
   const streamInfo = Buffer.alloc(34);
   const sampleRate = 44_100;
-  const samples = sampleRate * 180;
+  const samples = sampleRate * durationSeconds;
   streamInfo[10] = (sampleRate >> 12) & 0xff;
   streamInfo[11] = (sampleRate >> 4) & 0xff;
   streamInfo[12] = (sampleRate & 0x0f) << 4;
@@ -139,6 +139,45 @@ describe('local folder dedup scan', () => {
     }
   });
 
+  it('reuses a current-schema digest without reading a now-unreadable file', async (context) => {
+    if (process.getuid?.() === 0) context.skip('root can read files regardless of mode bits');
+    const dataDir = tempDir('tunesync-dedup-cache-data-');
+    const musicRoot = tempDir('tunesync-dedup-cache-music-');
+    const firstPath = path.join(musicRoot, 'first.flac');
+    const content = buildFlac({ TITLE: 'Signal', ARTIST: 'Northstar' });
+    fs.writeFileSync(firstPath, content);
+    fs.writeFileSync(path.join(musicRoot, 'second.flac'), content);
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    const originalMode = fs.statSync(firstPath).mode & 0o777;
+    try {
+      const created = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Cached digest', folderPath: musicRoot },
+      });
+      const payload = {
+        folderIds: [created.json().folder.id as string],
+        keepStrategy: 'QUALITY_FIRST',
+        refreshBeforeScan: false,
+      };
+      const firstScan = await bundle.app.inject({ method: 'POST', url: '/api/local-folders/dedup/scan', payload });
+      expect(firstScan.statusCode, firstScan.body).toBe(200);
+      expect(firstScan.json().exactGroups).toHaveLength(1);
+      fs.chmodSync(firstPath, 0);
+      let fileRemainsReadable = true;
+      try {
+        fs.accessSync(firstPath, fs.constants.R_OK);
+      } catch {
+        fileRemainsReadable = false;
+      }
+      if (fileRemainsReadable) context.skip('filesystem permissions do not deny owner reads');
+      const cachedScan = await bundle.app.inject({ method: 'POST', url: '/api/local-folders/dedup/scan', payload });
+      expect(cachedScan.statusCode, cachedScan.body).toBe(200);
+      expect(cachedScan.json().exactGroups).toHaveLength(1);
+    } finally {
+      fs.chmodSync(firstPath, originalMode);
+      await bundle.app.close();
+    }
+  });
+
   it('accepts more than one thousand selected folders through the HTTP endpoint', async () => {
     const dataDir = tempDir('tunesync-dedup-many-folders-data-');
     const root = tempDir('tunesync-dedup-many-folders-music-');
@@ -157,6 +196,75 @@ describe('local folder dedup scan', () => {
       });
       expect(scan.statusCode, scan.body).toBe(200);
       expect(scan.json().folders).toHaveLength(1001);
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('recognizes symlinked folder aliases as one physical entry', async () => {
+    const dataDir = tempDir('tunesync-dedup-alias-data-');
+    const primaryRoot = tempDir('tunesync-dedup-alias-primary-');
+    const realRoot = tempDir('tunesync-dedup-alias-real-');
+    const aliasRoot = path.join(os.tmpdir(), `tunesync-dedup-alias-link-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const outsideRoot = tempDir('tunesync-dedup-alias-outside-');
+    const content = buildFlac({ TITLE: 'Signal', ARTIST: 'Northstar' });
+    const realFile = path.join(realRoot, 'signal.flac');
+    fs.writeFileSync(path.join(primaryRoot, 'keeper.flac'), content);
+    fs.writeFileSync(realFile, content);
+    fs.symlinkSync(realRoot, aliasRoot, 'dir');
+    fs.linkSync(realFile, path.join(outsideRoot, 'outside.flac'));
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const folderIds: string[] = [];
+      for (const [name, folderPath] of [['Primary', primaryRoot], ['Real', realRoot], ['Alias', aliasRoot]]) {
+        const created = await bundle.app.inject({ method: 'POST', url: '/api/local-folders', payload: { name, folderPath } });
+        expect(created.statusCode, created.body).toBe(201);
+        folderIds.push(created.json().folder.id as string);
+      }
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds, keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+      });
+      expect(scan.statusCode, scan.body).toBe(200);
+      const group = scan.json().exactGroups[0];
+      const aliasEntries = group.tracks.filter((entry: { track: { folderId: string } }) => entry.track.folderId !== folderIds[0]);
+      expect(aliasEntries).toHaveLength(2);
+      expect(new Set(aliasEntries.map((entry: { entryKey: string }) => entry.entryKey)).size).toBe(1);
+      expect(scan.json().exactReclaimableBytes).toBe(0);
+      expect(group.tracks.filter((entry: { defaultSelectedForQuarantine: boolean }) => entry.defaultSelectedForQuarantine))
+        .toHaveLength(0);
+    } finally {
+      await bundle.app.close();
+      fs.rmSync(aliasRoot, { force: true });
+    }
+  });
+
+  it('counts an overlapping parent and child path as one selected directory entry', async () => {
+    const dataDir = tempDir('tunesync-dedup-parent-child-data-');
+    const primaryRoot = tempDir('tunesync-dedup-parent-child-primary-');
+    const parentRoot = tempDir('tunesync-dedup-parent-child-parent-');
+    const childRoot = path.join(parentRoot, 'Album');
+    fs.mkdirSync(childRoot);
+    const content = buildFlac({ TITLE: 'Signal', ARTIST: 'Northstar' });
+    fs.writeFileSync(path.join(primaryRoot, 'keeper.flac'), content);
+    fs.writeFileSync(path.join(childRoot, 'signal.flac'), content);
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const folderIds: string[] = [];
+      for (const [name, folderPath] of [['Primary', primaryRoot], ['Parent', parentRoot], ['Child', childRoot]]) {
+        const created = await bundle.app.inject({ method: 'POST', url: '/api/local-folders', payload: { name, folderPath } });
+        expect(created.statusCode, created.body).toBe(201);
+        folderIds.push(created.json().folder.id as string);
+      }
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds, keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+      });
+      expect(scan.statusCode, scan.body).toBe(200);
+      expect(scan.json().exactReclaimableBytes).toBe(content.length);
+      const aliases = scan.json().exactGroups[0].tracks.filter((entry: { track: { folderId: string } }) => entry.track.folderId !== folderIds[0]);
+      expect(new Set(aliases.map((entry: { entryKey: string }) => entry.entryKey)).size).toBe(1);
+      expect(aliases.filter((entry: { defaultSelectedForQuarantine: boolean }) => entry.defaultSelectedForQuarantine)).toHaveLength(1);
     } finally {
       await bundle.app.close();
     }
@@ -225,27 +333,79 @@ describe('local folder dedup scan', () => {
 
   it('uses one eligible member when an exact group keeper has a placeholder title', async () => {
     const dataDir = tempDir('tunesync-dedup-representative-data-');
-    const musicRoot = tempDir('tunesync-dedup-representative-music-');
-    const albumDir = path.join(musicRoot, 'Northstar', 'Album');
-    fs.mkdirSync(albumDir, { recursive: true });
+    const placeholderRoot = tempDir('tunesync-dedup-representative-placeholder-');
+    const meaningfulRoot = tempDir('tunesync-dedup-representative-meaningful-');
+    const taggedRoot = tempDir('tunesync-dedup-representative-tagged-');
+    const albumPaths = [
+      path.join(placeholderRoot, 'Northstar', 'Album'),
+      path.join(meaningfulRoot, 'Northstar', 'Album'),
+      path.join(taggedRoot, 'Northstar', 'Album'),
+    ];
+    for (const albumPath of albumPaths) fs.mkdirSync(albumPath, { recursive: true });
     const untagged = buildFlac({});
-    fs.writeFileSync(path.join(albumDir, 'Track 01.flac'), untagged);
-    fs.writeFileSync(path.join(albumDir, 'Northstar - Signal.flac'), untagged);
-    fs.writeFileSync(path.join(albumDir, 'Signal.mp3'), buildMp3({ TIT2: 'Signal', TPE1: 'Northstar' }));
+    fs.writeFileSync(path.join(albumPaths[0]!, 'Track 01.flac'), untagged);
+    fs.writeFileSync(path.join(albumPaths[1]!, 'Northstar - Signal.flac'), untagged);
+    fs.writeFileSync(path.join(albumPaths[2]!, 'Signal.mp3'), buildMp3({ TIT2: 'Signal', TPE1: 'Northstar' }));
     const bundle = await buildServer({ dataDir, enableScheduler: false });
     try {
-      const created = await bundle.app.inject({
-        method: 'POST', url: '/api/local-folders', payload: { name: 'Representative', folderPath: musicRoot },
-      });
+      const folderIds: string[] = [];
+      for (let index = 0; index < albumPaths.length; index += 1) {
+        const created = await bundle.app.inject({
+          method: 'POST', url: '/api/local-folders', payload: { name: `Representative ${index}`, folderPath: path.dirname(path.dirname(albumPaths[index]!)) },
+        });
+        folderIds.push(created.json().folder.id as string);
+      }
       const scan = await bundle.app.inject({
         method: 'POST', url: '/api/local-folders/dedup/scan',
-        payload: { folderIds: [created.json().folder.id], keepStrategy: 'QUALITY_FIRST', refreshBeforeScan: false },
+        payload: { folderIds, keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
       });
       expect(scan.statusCode, scan.body).toBe(200);
       expect(scan.json().exactGroups).toHaveLength(1);
+      expect(scan.json().exactGroups[0].keeperTrack.fileName).toBe('Track 01.flac');
       expect(scan.json().fuzzyGroups).toHaveLength(1);
       expect(scan.json().fuzzyGroups[0].tracks.map((entry: { track: { fileName: string } }) => entry.track.fileName).sort())
         .toEqual(['Northstar - Signal.flac', 'Signal.mp3']);
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('recalculates a legacy digest after a same-size fractional-mtime edit', async () => {
+    const dataDir = tempDir('tunesync-dedup-stale-legacy-digest-data-');
+    const musicRoot = tempDir('tunesync-dedup-stale-legacy-digest-music-');
+    const firstPath = path.join(musicRoot, 'first.flac');
+    const secondPath = path.join(musicRoot, 'second.flac');
+    const content = buildFlac({ TITLE: 'Signal', ARTIST: 'Northstar' });
+    fs.writeFileSync(firstPath, content);
+    fs.writeFileSync(secondPath, content);
+    const initialMtime = Math.floor(Date.now()) + 0.125;
+    for (const filePath of [firstPath, secondPath]) fs.utimesSync(filePath, initialMtime / 1000, initialMtime / 1000);
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const created = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Legacy digest', folderPath: musicRoot },
+      });
+      const folderId = created.json().folder.id as string;
+      const payload = { folderIds: [folderId], keepStrategy: 'QUALITY_FIRST', refreshBeforeScan: false };
+      const firstScan = await bundle.app.inject({ method: 'POST', url: '/api/local-folders/dedup/scan', payload });
+      expect(firstScan.statusCode, firstScan.body).toBe(200);
+      expect(firstScan.json().exactGroups).toHaveLength(1);
+      const before = fs.statSync(firstPath);
+      bundle.ctx.sqlite.prepare(
+        `UPDATE local_music_tracks SET tag_schema_version = 0, modified_at_ms = ? WHERE folder_id = ? AND file_name = ?`,
+      ).run(Math.round(before.mtimeMs), folderId, 'first.flac');
+      const changedContent = Buffer.from(content);
+      changedContent[changedContent.length - 1] = changedContent[changedContent.length - 1]! ^ 1;
+      fs.writeFileSync(firstPath, changedContent);
+      const afterTargetMs = Math.floor(before.mtimeMs) + 0.375;
+      fs.utimesSync(firstPath, before.atime, afterTargetMs / 1000);
+      const after = fs.statSync(firstPath);
+      expect(after.size).toBe(before.size);
+      expect(Math.round(after.mtimeMs)).toBe(Math.round(before.mtimeMs));
+      expect(after.mtimeMs).not.toBe(before.mtimeMs);
+      const secondScan = await bundle.app.inject({ method: 'POST', url: '/api/local-folders/dedup/scan', payload });
+      expect(secondScan.statusCode, secondScan.body).toBe(200);
+      expect(secondScan.json().exactGroups).toEqual([]);
     } finally {
       await bundle.app.close();
     }
@@ -475,6 +635,107 @@ describe('local folder dedup scan', () => {
       expect(result.fuzzyGroups[0]).toMatchObject({ versionBucket: 'MAIN', scope: 'CROSS_FOLDER' });
       expect(result.fuzzyGroups[0].tracks).toHaveLength(2);
       expect(result.fuzzyGroups[0].keeperTrack.format).toBe('FLAC');
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('keeps three bilingual variants from joining when Chinese and English titles disagree', async () => {
+    const dataDir = tempDir('tunesync-dedup-bilingual-complete-data-');
+    const roots = [
+      tempDir('tunesync-dedup-bilingual-first-'),
+      tempDir('tunesync-dedup-bilingual-second-'),
+      tempDir('tunesync-dedup-bilingual-third-'),
+    ];
+    const titles = ['晴天 (Sunny Day)', '晴天', 'Sunny Day'];
+    for (let index = 0; index < roots.length; index += 1) {
+      fs.writeFileSync(path.join(roots[index]!, `title-${index}.flac`),
+        buildFlac({ TITLE: titles[index]!, ARTIST: 'Northstar' }));
+    }
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const folderIds: string[] = [];
+      for (let index = 0; index < roots.length; index += 1) {
+        const created = await bundle.app.inject({
+          method: 'POST', url: '/api/local-folders', payload: { name: `Bilingual ${index}`, folderPath: roots[index] },
+        });
+        folderIds.push(created.json().folder.id as string);
+      }
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds, keepStrategy: 'QUALITY_FIRST', refreshBeforeScan: false },
+      });
+      expect(scan.statusCode, scan.body).toBe(200);
+      expect(scan.json().fuzzyGroups).toHaveLength(1);
+      expect(scan.json().fuzzyGroups[0].tracks.map((entry: { track: { title: string } }) => entry.track.title).sort())
+        .toEqual(['Sunny Day', '晴天 (Sunny Day)']);
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('keeps a literal Live song separate from its live recording when ISRC is reused', async () => {
+    const dataDir = tempDir('tunesync-dedup-live-title-data-');
+    const roots = [
+      tempDir('tunesync-dedup-live-title-main-one-'),
+      tempDir('tunesync-dedup-live-title-main-two-'),
+      tempDir('tunesync-dedup-live-title-performance-one-'),
+      tempDir('tunesync-dedup-live-title-performance-two-'),
+    ];
+    const isrc = 'USABC1234568';
+    const titles = ['How Do I Live', 'How Do I Live (Remastered)', 'How Do I Live (Live)', 'How Do I Live (Live at Wembley)'];
+    for (let index = 0; index < roots.length; index += 1) {
+      fs.writeFileSync(path.join(roots[index]!, `track-${index}.flac`),
+        buildFlac({ TITLE: titles[index]!, ARTIST: 'Northstar', ISRC: isrc }));
+    }
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const folderIds: string[] = [];
+      for (let index = 0; index < roots.length; index += 1) {
+        const created = await bundle.app.inject({
+          method: 'POST', url: '/api/local-folders', payload: { name: `Live title ${index}`, folderPath: roots[index] },
+        });
+        folderIds.push(created.json().folder.id as string);
+      }
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds, keepStrategy: 'QUALITY_FIRST', refreshBeforeScan: false },
+      });
+      expect(scan.statusCode, scan.body).toBe(200);
+      expect(scan.json().fuzzyGroups.map((group: { versionBucket: string; tracks: unknown[] }) => [group.versionBucket, group.tracks.length]).sort())
+        .toEqual([['LIVE', 2], ['MAIN', 2]]);
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('does not form a fuzzy group when a transitive member exceeds the duration threshold', async () => {
+    const dataDir = tempDir('tunesync-dedup-complete-link-data-');
+    const roots = [
+      tempDir('tunesync-dedup-complete-link-a-'),
+      tempDir('tunesync-dedup-complete-link-b-'),
+      tempDir('tunesync-dedup-complete-link-c-'),
+    ];
+    [180, 190, 200].forEach((seconds, index) => {
+      fs.writeFileSync(path.join(roots[index]!, `signal-${seconds}.flac`),
+        buildFlac({ TITLE: 'Signal', ARTIST: 'Northstar' }, seconds));
+    });
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const folderIds: string[] = [];
+      for (let index = 0; index < roots.length; index += 1) {
+        const created = await bundle.app.inject({
+          method: 'POST', url: '/api/local-folders', payload: { name: `Duration ${index}`, folderPath: roots[index] },
+        });
+        folderIds.push(created.json().folder.id as string);
+      }
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds, keepStrategy: 'QUALITY_FIRST', refreshBeforeScan: false },
+      });
+      expect(scan.statusCode, scan.body).toBe(200);
+      expect(scan.json().fuzzyGroups).toHaveLength(1);
+      expect(scan.json().fuzzyGroups[0].tracks).toHaveLength(2);
     } finally {
       await bundle.app.close();
     }
