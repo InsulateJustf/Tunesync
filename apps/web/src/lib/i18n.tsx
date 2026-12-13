@@ -865,6 +865,8 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   '本地音乐目录正在扫描，无法删除': 'A local music folder cannot be removed while it is being scanned',
   '本地音乐目录正在扫描，请稍后重试': 'This local music folder is already being scanned; try again later',
   '本地音乐目录不存在': 'Local music folder not found',
+  '所选本地音乐目录不存在': 'Selected local music folder not found',
+  '本地去重扫描参数无效': 'Invalid local deduplication scan parameters',
 
   // Auth & Security
   '请输入访问密码': 'Please enter the access password',
@@ -1096,9 +1098,18 @@ export function localizeAlertMessage(
   isEn: boolean,
 ): string {
   if (!raw) return '';
-  if (!isEn) return raw;
 
   const trimmed = raw.trim();
+  const staleDedupWarning = trimmed.match(/^(\d+) indexed track\(s\) changed or missing since the last scan and were skipped\.$/);
+  if (staleDedupWarning) return isEn
+    ? `Skipped ${staleDedupWarning[1]} indexed track(s) that changed or went missing since the last scan.`
+    : `上次扫描后有 ${staleDedupWarning[1]} 首曲目已更改或缺失，已跳过。`;
+  const hashDedupWarning = trimmed.match(/^(\d+) track\(s\) changed or could not be read while calculating duplicate hashes\.$/);
+  if (hashDedupWarning) return isEn
+    ? `Skipped ${hashDedupWarning[1]} track(s) that changed or could not be read while calculating duplicate hashes.`
+    : `计算重复曲目哈希时有 ${hashDedupWarning[1]} 首曲目已更改或无法读取，已跳过。`;
+  if (!isEn) return raw;
+
   const exact = EXACT_ALERT_TRANSLATIONS[trimmed];
   if (exact) return exact;
 

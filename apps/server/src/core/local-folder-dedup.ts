@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type {
   CanonicalTrack,
   LocalFolderDedupGroupDto,
@@ -14,19 +14,45 @@ import type {
   LocalMusicTrackDto,
 } from '@tunesync/shared';
 import { localMusicTracks, type DbContext } from '../db/index.js';
-import { classifyTrackByRules, cleanTrackTitle, normalizeComparable } from './classifier/rules.js';
-import { artistSimilarity, titleSimilarity } from './matcher.js';
+import { classifyTrackByRules, cleanTrackTitle, extractTitleVariants, normalizeComparable } from './classifier/rules.js';
+import { artistSimilarity, normalizeChineseNumeralsToArabic, titleSimilarity } from './matcher.js';
 import { LocalFolderError } from './local-folder.js';
 import type { LocalMusicFolderService } from './local-folder.js';
 
 type IndexedTrack = {
   track: LocalMusicTrackDto;
   inodeKey: string;
-  device: number;
-  inode: number;
+  device: bigint;
+  inode: bigint;
+  linkCount: number;
+  tagSchemaVersion: number;
 };
 
 const PLACEHOLDER_TRACK_NAME = /^(?:unknown(?: track| title)?|track(?: \d+)?|audio(?: \d+)?|untitled(?: \d+)?|\d{1,3})$/;
+function mtimeMsFromNanoseconds(mtimeNs: bigint): number {
+  return Number(mtimeNs / 1_000_000n) + Number(mtimeNs % 1_000_000n) / 1_000_000;
+}
+
+function matchesIndexedMtime(tagSchemaVersion: number, track: LocalMusicTrackDto, mtimeMs: number): boolean {
+  return tagSchemaVersion === 0
+    ? Math.round(track.modifiedAtMs) === Math.round(mtimeMs)
+    : track.modifiedAtMs === mtimeMs;
+}
+
+function isFuzzyEligible(track: LocalMusicTrackDto): boolean {
+  const normalizedTitle = normalizeComparable(track.title);
+  const normalizedFileName = normalizeComparable(path.basename(track.fileName, path.extname(track.fileName)));
+  const normalizedArtists = track.artists.map(normalizeComparable);
+  const unknownArtists = normalizedArtists.length === 0 || normalizedArtists.every((artist) =>
+    UNKNOWN_ARTIST_NAMES[artist] === true,
+  );
+  return track.hasEmbeddedTags || !(
+    PLACEHOLDER_TRACK_NAME.test(normalizedTitle) ||
+    PLACEHOLDER_TRACK_NAME.test(normalizedFileName) ||
+    unknownArtists
+  );
+}
+
 const UNKNOWN_ARTIST_NAMES: Record<string, true> = {
   '': true,
   unknown: true,
@@ -45,17 +71,16 @@ function compareText(left: string, right: string): number {
 function compareQuality(left: LocalMusicTrackDto, right: LocalMusicTrackDto): number {
   const losslessDifference = Number(right.lossless) - Number(left.lossless);
   if (losslessDifference !== 0) return losslessDifference;
-  const leftValues = left.lossless
-    ? [left.sampleRateHz ?? 0, left.bitDepth ?? 0, left.bitrateKbps ?? 0, left.fileSizeBytes]
-    : [left.bitrateKbps ?? 0, left.sampleRateHz ?? 0, left.bitDepth ?? 0, left.fileSizeBytes];
-  const rightValues = right.lossless
-    ? [right.sampleRateHz ?? 0, right.bitDepth ?? 0, right.bitrateKbps ?? 0, right.fileSizeBytes]
-    : [right.bitrateKbps ?? 0, right.sampleRateHz ?? 0, right.bitDepth ?? 0, right.fileSizeBytes];
-  for (let index = 0; index < leftValues.length; index += 1) {
-    const difference = rightValues[index]! - leftValues[index]!;
-    if (difference !== 0) return difference;
-  }
-  return 0;
+  const leftFirst = left.lossless ? left.sampleRateHz ?? 0 : left.bitrateKbps ?? 0;
+  const rightFirst = right.lossless ? right.sampleRateHz ?? 0 : right.bitrateKbps ?? 0;
+  if (rightFirst !== leftFirst) return rightFirst - leftFirst;
+  const leftSecond = left.lossless ? left.bitDepth ?? 0 : left.sampleRateHz ?? 0;
+  const rightSecond = right.lossless ? right.bitDepth ?? 0 : right.sampleRateHz ?? 0;
+  if (rightSecond !== leftSecond) return rightSecond - leftSecond;
+  const leftThird = left.lossless ? left.bitrateKbps ?? 0 : left.bitDepth ?? 0;
+  const rightThird = right.lossless ? right.bitrateKbps ?? 0 : right.bitDepth ?? 0;
+  if (rightThird !== leftThird) return rightThird - leftThird;
+  return right.fileSizeBytes - left.fileSizeBytes;
 }
 
 export class LocalFolderDedupService {
@@ -81,16 +106,25 @@ export class LocalFolderDedupService {
 
     const folderById = new Map(folders.map((folder) => [folder.id, folder]));
     const indexedTracks = this.localFolders.listTracksForFolders(folders.map((folder) => folder.id));
+    const tagSchemaVersions = new Map<string, number>();
+    for (let offset = 0; offset < indexedTracks.length; offset += 500) {
+      const rows = this.ctx.db
+        .select({ id: localMusicTracks.id, tagSchemaVersion: localMusicTracks.tagSchemaVersion })
+        .from(localMusicTracks)
+        .where(inArray(localMusicTracks.id, indexedTracks.slice(offset, offset + 500).map((track) => track.id)))
+        .all();
+      for (const row of rows) tagSchemaVersions.set(row.id, row.tagSchemaVersion);
+    }
     const currentTracks: IndexedTrack[] = [];
     let staleTrackCount = 0;
     for (let index = 0; index < indexedTracks.length; index += 1) {
       const track = indexedTracks[index]!;
       try {
-        const stat = await fs.promises.lstat(track.absolutePath);
+        const stat = await fs.promises.lstat(track.absolutePath, { bigint: true });
         if (
           !stat.isFile() ||
-          stat.size !== track.fileSizeBytes ||
-          stat.mtimeMs !== track.modifiedAtMs
+          Number(stat.size) !== track.fileSizeBytes ||
+          !matchesIndexedMtime(tagSchemaVersions.get(track.id) ?? Number.MAX_SAFE_INTEGER, track, mtimeMsFromNanoseconds(stat.mtimeNs))
         ) {
           staleTrackCount += 1;
           continue;
@@ -100,6 +134,8 @@ export class LocalFolderDedupService {
           inodeKey: `${stat.dev}:${stat.ino}`,
           device: stat.dev,
           inode: stat.ino,
+          linkCount: Number(stat.nlink),
+          tagSchemaVersion: tagSchemaVersions.get(track.id) ?? Number.MAX_SAFE_INTEGER,
         });
       } catch {
         staleTrackCount += 1;
@@ -136,11 +172,11 @@ export class LocalFolderDedupService {
               hash.update(chunk);
             }
             digest = hash.digest('hex');
-            const stat = await fs.promises.lstat(indexed.track.absolutePath);
+            const stat = await fs.promises.lstat(indexed.track.absolutePath, { bigint: true });
             if (
               !stat.isFile() ||
-              stat.size !== indexed.track.fileSizeBytes ||
-              stat.mtimeMs !== indexed.track.modifiedAtMs ||
+              Number(stat.size) !== indexed.track.fileSizeBytes ||
+              !matchesIndexedMtime(indexed.tagSchemaVersion, indexed.track, mtimeMsFromNanoseconds(stat.mtimeNs)) ||
               stat.dev !== indexed.device ||
               stat.ino !== indexed.inode
             ) {
@@ -207,6 +243,15 @@ export class LocalFolderDedupService {
       versionBucket: LocalFolderDedupGroupDto['versionBucket'],
     ): LocalFolderDedupGroupDto => {
       const ordered = [...members].sort(orderedTrack);
+      const selectedPathsByInode = new Map<string, Set<string>>();
+      const selectedEntryIdByPath = new Map<string, string>();
+      for (const member of ordered) {
+        const canonicalPath = path.resolve(member.track.absolutePath);
+        const paths = selectedPathsByInode.get(member.inodeKey) ?? new Set<string>();
+        paths.add(canonicalPath);
+        selectedPathsByInode.set(member.inodeKey, paths);
+        if (!selectedEntryIdByPath.has(canonicalPath)) selectedEntryIdByPath.set(canonicalPath, member.track.id);
+      }
       let keeper = members[0]!;
       for (let index = 1; index < members.length; index += 1) {
         const candidate = members[index]!;
@@ -214,11 +259,14 @@ export class LocalFolderDedupService {
       }
       const tracks: LocalFolderDedupTrackDto[] = ordered.map((indexed) => {
         const isHardlink = indexed.track.id !== keeper.track.id && indexed.inodeKey === keeper.inodeKey;
-        return {
+          return {
           track: indexed.track,
           inodeKey: indexed.inodeKey,
+          linkCount: indexed.linkCount,
           isHardlink,
-          defaultSelectedForQuarantine: indexed.track.id !== keeper.track.id && !isHardlink,
+          defaultSelectedForQuarantine: indexed.track.id !== keeper.track.id && !isHardlink &&
+            selectedEntryIdByPath.get(path.resolve(indexed.track.absolutePath)) === indexed.track.id &&
+            (selectedPathsByInode.get(indexed.inodeKey)?.size ?? 0) === indexed.linkCount,
         };
       });
       let exactReclaimableBytes = 0;
@@ -258,14 +306,16 @@ export class LocalFolderDedupService {
     const fuzzyCandidates: IndexedTrack[] = [];
     let exactTracksVisited = 0;
     for (const group of exactDuplicateMembers) {
-      let representative = group[0]!;
+      let representative: IndexedTrack | undefined;
       for (const indexed of group) {
         exactMemberIds.add(indexed.track.id);
-        if (compareKeeper(indexed, representative) < 0) representative = indexed;
+        if (isFuzzyEligible(indexed.track) && (!representative || compareKeeper(indexed, representative) < 0)) {
+          representative = indexed;
+        }
         exactTracksVisited += 1;
         if (exactTracksVisited % 100 === 0) await setImmediate();
       }
-      fuzzyCandidates.push(representative);
+      if (representative) fuzzyCandidates.push(representative);
     }
     for (let index = 0; index < currentTracks.length; index += 1) {
       const indexed = currentTracks[index]!;
@@ -285,16 +335,7 @@ export class LocalFolderDedupService {
     }
     for (const indexed of fuzzyCandidates) {
       const track = indexed.track;
-      const normalizedTitle = normalizeComparable(track.title);
-      const normalizedFileName = normalizeComparable(path.basename(track.fileName, path.extname(track.fileName)));
-      const normalizedArtists = track.artists.map(normalizeComparable);
-      const unknownArtists = normalizedArtists.length === 0 || normalizedArtists.every((artist) =>
-        UNKNOWN_ARTIST_NAMES[artist] === true,
-      );
-      if (
-        !track.hasEmbeddedTags &&
-        (PLACEHOLDER_TRACK_NAME.test(normalizedTitle) || PLACEHOLDER_TRACK_NAME.test(normalizedFileName) || unknownArtists)
-      ) continue;
+      if (!isFuzzyEligible(track)) continue;
 
       const canonical: CanonicalTrack = {
         platform: 'navidrome',
@@ -362,41 +403,48 @@ export class LocalFolderDedupService {
       const nodes = [...identityGroups.values()];
       const parents = nodes.map((_node, index) => index);
       const titleIndex = new Map<string, number[]>();
-      const comparedPairs = new Set<string>();
       let comparisons = 0;
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index]!;
-        const titleKey = node.titleKey.split(' ').join('');
-        const signatures = new Set([titleKey]);
-        for (let offset = 0; offset < titleKey.length; offset += 1) {
-          const signature = titleKey.slice(0, offset) + titleKey.slice(offset + 1);
-          if (signature.length >= 3) signatures.add(signature);
+        const signatures = new Set<string>();
+        for (const variant of extractTitleVariants(node.canonical.title)) {
+          const normalized = normalizeComparable(variant).replace(/\s/g, '');
+          const numeralNormalized = normalizeComparable(normalizeChineseNumeralsToArabic(variant)).replace(/\s/g, '');
+          for (const titleVariant of [normalized, numeralNormalized]) {
+            if (!titleVariant) continue;
+            signatures.add(titleVariant);
+            if (titleVariant.length < 3) continue;
+            for (let offset = 0; offset < titleVariant.length - 1; offset += 1) {
+              signatures.add(titleVariant.slice(offset, offset + 2));
+            }
+          }
+        }
+        const candidateIndices = new Set<number>();
+        for (const signature of signatures) {
+          for (const previousIndex of titleIndex.get(signature) ?? []) candidateIndices.add(previousIndex);
+        }
+        for (const previousIndex of candidateIndices) {
+          comparisons += 1;
+          if (comparisons % 250 === 0) await setImmediate();
+          const sourceTrack = nodes[previousIndex]!.canonical;
+          const candidateTrack = node.canonical;
+          if (artistSimilarity(sourceTrack.artists, candidateTrack.artists) < 0.7) continue;
+          if (titleSimilarity(sourceTrack, candidateTrack) < 0.9) continue;
+          if (
+            sourceTrack.durationMs !== undefined &&
+            candidateTrack.durationMs !== undefined &&
+            Math.abs(sourceTrack.durationMs - candidateTrack.durationMs) > 10_000
+          ) continue;
+          let leftRoot = previousIndex;
+          while (parents[leftRoot] !== leftRoot) leftRoot = parents[leftRoot]!;
+          let rightRoot = index;
+          while (parents[rightRoot] !== rightRoot) rightRoot = parents[rightRoot]!;
+          if (leftRoot !== rightRoot) parents[rightRoot] = leftRoot;
         }
         for (const signature of signatures) {
-          const previousIndices = titleIndex.get(signature) ?? [];
-          for (const previousIndex of previousIndices) {
-            const pairKey = `${previousIndex}:${index}`;
-            if (comparedPairs.has(pairKey)) continue;
-            comparedPairs.add(pairKey);
-            comparisons += 1;
-            if (comparisons % 250 === 0) await setImmediate();
-            const sourceTrack = nodes[previousIndex]!.canonical;
-            const candidateTrack = node.canonical;
-            if (artistSimilarity(sourceTrack.artists, candidateTrack.artists) < 0.7) continue;
-            if (titleSimilarity(sourceTrack, candidateTrack) < 0.9) continue;
-            if (
-              sourceTrack.durationMs !== undefined &&
-              candidateTrack.durationMs !== undefined &&
-              Math.abs(sourceTrack.durationMs - candidateTrack.durationMs) > 10_000
-            ) continue;
-            let leftRoot = previousIndex;
-            while (parents[leftRoot] !== leftRoot) leftRoot = parents[leftRoot]!;
-            let rightRoot = index;
-            while (parents[rightRoot] !== rightRoot) rightRoot = parents[rightRoot]!;
-            if (leftRoot !== rightRoot) parents[rightRoot] = leftRoot;
-          }
-          previousIndices.push(index);
-          titleIndex.set(signature, previousIndices);
+          const indexedNodes = titleIndex.get(signature) ?? [];
+          indexedNodes.push(index);
+          titleIndex.set(signature, indexedNodes);
         }
         if ((index + 1) % 100 === 0) await setImmediate();
       }

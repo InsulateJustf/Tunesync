@@ -218,7 +218,10 @@ export function classifyTrackByRules(track: CanonicalTrack): VersionClassificati
 
   // 3. Explicit Live in title or subtitle (with false-positive guard)
   const isFalsePositiveTitle = LIVE_TITLE_FALSE_POSITIVES.some((re) => re.test(title));
-  if (TITLE_LIVE_PATTERNS.some((re) => re.test(titleAndSub))) {
+  if (
+    TITLE_LIVE_PATTERNS.some((re) => re.test(titleAndSub)) ||
+    (!isFalsePositiveTitle && /\blive$/i.test(titleAndSub))
+  ) {
     return {
       versionType: 'LIVE',
       confidence: 0.95,

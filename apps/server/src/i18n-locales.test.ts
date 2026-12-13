@@ -224,6 +224,18 @@ describe('Web UI i18n Locale Packs', () => {
     expect(localizeAlertMessage('无法校验目录路径：/music', true)).toBe('Cannot validate directory path: /music');
     expect(localizeAlertMessage('隔离目录不可写或路径无效：EACCES', true)).toBe('Quarantine directory is not writable or the path is invalid: EACCES');
     expect(localizeAlertMessage('目录不可访问或已被移除：/music/library', true)).toBe('Local music folder is inaccessible or was removed: /music/library');
+    expect(localizeAlertMessage('所选本地音乐目录不存在', true)).toBe('Selected local music folder not found');
+    expect(localizeAlertMessage('本地去重扫描参数无效', true)).toBe('Invalid local deduplication scan parameters');
+    expect(localizeAlertMessage('所选本地音乐目录不存在', false)).toBe('所选本地音乐目录不存在');
+    expect(localizeAlertMessage('本地去重扫描参数无效', false)).toBe('本地去重扫描参数无效');
+    expect(localizeAlertMessage('2 indexed track(s) changed or missing since the last scan and were skipped.', true))
+      .toBe('Skipped 2 indexed track(s) that changed or went missing since the last scan.');
+    expect(localizeAlertMessage('3 track(s) changed or could not be read while calculating duplicate hashes.', true))
+      .toBe('Skipped 3 track(s) that changed or could not be read while calculating duplicate hashes.');
+    expect(localizeAlertMessage('2 indexed track(s) changed or missing since the last scan and were skipped.', false))
+      .toBe('上次扫描后有 2 首曲目已更改或缺失，已跳过。');
+    expect(localizeAlertMessage('3 track(s) changed or could not be read while calculating duplicate hashes.', false))
+      .toBe('计算重复曲目哈希时有 3 首曲目已更改或无法读取，已跳过。');
     expect(localizeAlertMessage('扫描超过单目录上限 25000 首曲目，已截断；未访问曲目索引已保留。', true)).toBe('Scan exceeded the per-folder limit of 25000 tracks and was truncated; unvisited track indexes were preserved.');
   });
 });
