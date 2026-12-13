@@ -1583,6 +1583,8 @@
   "localFolders.history.keeper": "保留曲目路径",
   "localFolders.history.sidecars": "已记录 {{count}} 个伴随文件",
   "localFolders.history.sidecarStatusMoved": "已隔离",
+  "localFolders.history.sidecarStatusPending": "待处理",
+  "localFolders.history.sidecarStatusFailed": "需人工核查",
   "localFolders.history.sidecarStatusRestored": "已恢复",
   "localFolders.history.sidecarStatusPurged": "已清除",
   "localFolders.history.sidecarStatusSkipped": "已跳过",

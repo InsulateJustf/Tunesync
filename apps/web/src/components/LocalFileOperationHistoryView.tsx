@@ -50,7 +50,9 @@ const TRANSFER_MODE_KEYS: Record<LocalFileOperationTransferMode, TranslationKey>
 };
 
 const SIDECAR_STATUS_KEYS: Record<LocalFileOperationSidecarStatus, TranslationKey> = {
+  PENDING: 'localFolders.history.sidecarStatusPending',
   MOVED: 'localFolders.history.sidecarStatusMoved',
+  FAILED: 'localFolders.history.sidecarStatusFailed',
   RESTORED: 'localFolders.history.sidecarStatusRestored',
   PURGED: 'localFolders.history.sidecarStatusPurged',
   SKIPPED: 'localFolders.history.sidecarStatusSkipped',

@@ -1583,6 +1583,8 @@
   "localFolders.history.keeper": "Keeper path",
   "localFolders.history.sidecars": "{{count}} recorded sidecar(s)",
   "localFolders.history.sidecarStatusMoved": "Quarantined",
+  "localFolders.history.sidecarStatusPending": "Pending",
+  "localFolders.history.sidecarStatusFailed": "Needs review",
   "localFolders.history.sidecarStatusRestored": "Restored",
   "localFolders.history.sidecarStatusPurged": "Purged",
   "localFolders.history.sidecarStatusSkipped": "Skipped",

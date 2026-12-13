@@ -3,10 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildServer } from './app.js';
+import { buildServer, type ServerBundle } from './app.js';
 import type { LocalFileSystemAdapter } from './core/local-file-ops.js';
 
-const QUARANTINE_FALLBACK_WARNING = '文件系统不支持硬链接移动，已使用重命名降级方式。';
+const QUARANTINE_FALLBACK_WARNING = '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。';
 
 function buildFlac(title: string): Buffer {
   const streamInfo = Buffer.alloc(34);
@@ -184,6 +184,7 @@ async function createMultipleDuplicateFixture(options: {
     .map((entry: { track: { id: string; fileSizeBytes: number; modifiedAtMs: number; relativePath: string } }) => entry.track);
   return {
     bundle,
+    dataDir,
     keeperRoot,
     duplicateRoot,
     quarantineRoot,
@@ -208,6 +209,65 @@ async function createMultipleDuplicateFixture(options: {
       cleanupEmptyDirs: false,
     }),
   };
+}
+
+type QuarantineRecoveryFixture = {
+  bundle: ServerBundle;
+  dataDir?: string;
+  quarantineRoot: string;
+  duplicateFolderId: string;
+  duplicateTrack?: { fileSizeBytes: number; modifiedAtMs: number; contentSha256: string | null };
+};
+
+function insertRunningQuarantineBatch(
+  fixture: QuarantineRecoveryFixture,
+  batchId: string,
+  totalItems = 1,
+  warnings: string[] = [],
+): void {
+  fixture.bundle.ctx.sqlite.prepare(`
+    INSERT INTO local_file_op_batches (
+      id, kind, transfer_mode, status, target_root_path, options_json, warnings_json,
+      total_items, moved_count, skipped_count, failed_count, restored_count, purged_count,
+      created_at, finished_at
+    ) VALUES (?, 'DEDUP_QUARANTINE', 'MOVE', 'RUNNING', ?, '{}', ?, ?, 0, 0, 0, 0, 0, ?, NULL)
+  `).run(batchId, path.join(fs.realpathSync(fixture.quarantineRoot), batchId), JSON.stringify(warnings), totalItems, Date.now());
+}
+
+function insertRunningQuarantineItem(
+  fixture: QuarantineRecoveryFixture,
+  item: {
+    id: string;
+    batchId: string;
+    sourcePath: string;
+    targetPath: string;
+    status?: string;
+    sidecars?: unknown[];
+    inodeKey?: string | null;
+  },
+): void {
+  const sourceStat = fs.existsSync(item.sourcePath) ? fs.lstatSync(item.sourcePath, { bigint: true }) : null;
+  fixture.bundle.ctx.sqlite.prepare(`
+    INSERT INTO local_file_op_items (
+      id, batch_id, folder_id, folder_name, source_path, target_path, keeper_path,
+      file_size_bytes, modified_at_ms, content_sha256, inode_key, sidecars_json,
+      status, error_message, created_at, updated_at
+    ) VALUES (?, ?, ?, 'Duplicates', ?, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+  `).run(
+    item.id,
+    item.batchId,
+    fixture.duplicateFolderId,
+    item.sourcePath,
+    item.targetPath,
+    fixture.duplicateTrack?.fileSizeBytes ?? (sourceStat ? Number(sourceStat.size) : 0),
+    fixture.duplicateTrack?.modifiedAtMs ?? (sourceStat ? Number(fs.statSync(item.sourcePath).mtimeMs) : 0),
+    fixture.duplicateTrack?.contentSha256 ?? null,
+    item.inodeKey === undefined && sourceStat ? `${sourceStat.dev}:${sourceStat.ino}` : item.inodeKey ?? null,
+    JSON.stringify(item.sidecars ?? []),
+    item.status ?? 'PENDING',
+    Date.now(),
+    Date.now(),
+  );
 }
 
 afterEach(() => {
@@ -360,7 +420,9 @@ describe('local folder quarantine HTTP API', () => {
     const quarantineRoot = tempDir(`tunesync-quarantine-${code.toLowerCase()}-target-`);
     const realQuarantineRoot = fs.realpathSync(quarantineRoot);
     let readRunningSidecarPlan: (() => string | null) | null = null;
+    let readRunningWarnings: (() => string[]) | null = null;
     let persistedPlanBeforeMove: string | null = null;
+    let warningPersistedBeforeRename = false;
     const fixture = await createQuarantineFixture({
       quarantineRoot,
       fileSystem: {
@@ -370,6 +432,10 @@ describe('local folder quarantine HTTP API', () => {
             throw Object.assign(new Error('hardlinks unavailable'), { code });
           }
           fs.linkSync(sourcePath, targetPath);
+        },
+        renameSync: (sourcePath, targetPath) => {
+          warningPersistedBeforeRename = readRunningWarnings?.().includes(QUARANTINE_FALLBACK_WARNING) ?? false;
+          fs.renameSync(sourcePath, targetPath);
         },
       },
     });
@@ -381,6 +447,12 @@ describe('local folder quarantine HTTP API', () => {
       `).get() as { sidecars_json: string } | undefined;
       return row?.sidecars_json ?? null;
     };
+    readRunningWarnings = () => {
+      const row = fixture.bundle.ctx.sqlite.prepare(`
+        SELECT warnings_json FROM local_file_op_batches WHERE status = 'RUNNING' LIMIT 1
+      `).get() as { warnings_json: string } | undefined;
+      return row ? JSON.parse(row.warnings_json) as string[] : [];
+    };
     try {
       fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.lrc'), 'lyrics');
       const response = await fixture.bundle.app.inject({
@@ -389,9 +461,10 @@ describe('local folder quarantine HTTP API', () => {
       expect(response.statusCode, response.body).toBe(200);
       expect(response.json().items[0].status).toBe('MOVED');
       expect(response.json().batch.warnings).toEqual([QUARANTINE_FALLBACK_WARNING]);
+      expect(warningPersistedBeforeRename).toBe(true);
       expect(JSON.parse(persistedPlanBeforeMove ?? '[]')).toMatchObject([{
         sourcePath: path.join(fixture.duplicateAlbum, 'signal.lrc'),
-        status: 'MOVED',
+        status: 'PENDING',
       }]);
       expect(fs.existsSync(fixture.duplicatePath)).toBe(false);
       expect(fs.existsSync(response.json().items[0].targetPath)).toBe(true);
@@ -407,6 +480,8 @@ describe('local folder quarantine HTTP API', () => {
     let sourcePathForTest = '';
     let flushCount = 0;
     let flushedTemporaryFiles = 0;
+    let directoryFlushes = 0;
+    let sourceUnlinkedAfterDirectoryFlush = false;
     let syncedBeforePublication = false;
     let injectedDeviceMismatch = false;
     const fixture = await createQuarantineFixture({
@@ -425,7 +500,14 @@ describe('local folder quarantine HTTP API', () => {
         fsyncSync: (fd: number) => {
           flushCount += 1;
           if (fs.fstatSync(fd).isFile()) flushedTemporaryFiles += 1;
+          else directoryFlushes += 1;
           fs.fsyncSync(fd);
+        },
+        unlinkSync: (targetPath) => {
+          if (path.resolve(String(targetPath)) === path.resolve(sourcePathForTest)) {
+            sourceUnlinkedAfterDirectoryFlush = directoryFlushes > 0;
+          }
+          fs.unlinkSync(targetPath);
         },
         statBigintSync: (targetPath) => {
           const stat = fs.statSync(targetPath, { bigint: true });
@@ -444,11 +526,124 @@ describe('local folder quarantine HTTP API', () => {
       expect(response.json().items[0].status).toBe('MOVED');
       expect(fs.existsSync(sourcePathForTest)).toBe(false);
       expect(fs.readFileSync(response.json().items[0].targetPath)).toEqual(buildFlac('Signal'));
-      expect(flushCount).toBeGreaterThan(0);
+      expect(flushCount).toBeGreaterThan(1);
       expect(flushedTemporaryFiles).toBeGreaterThan(0);
+      expect(directoryFlushes).toBeGreaterThan(0);
+      expect(sourceUnlinkedAfterDirectoryFlush).toBe(true);
       expect(syncedBeforePublication).toBe(true);
       expect(injectedDeviceMismatch).toBe(true);
       expect(fs.readdirSync(path.dirname(response.json().items[0].targetPath)).some((name) => name.startsWith('.tunesync.tmp.'))).toBe(false);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('rejects same-size EXDEV temporary corruption before syncing or publishing it', async () => {
+    const quarantineRoot = tempDir('tunesync-quarantine-exdev-corrupt-target-');
+    const realQuarantineRoot = fs.realpathSync(quarantineRoot);
+    let sourcePathForTest = '';
+    let corrupted = false;
+    let readCalls = 0;
+    let temporaryFileSyncs = 0;
+    const fixture = await createQuarantineFixture({
+      quarantineRoot,
+      fileSystem: {
+        linkSync: (sourcePath, targetPath) => {
+          if (
+            path.resolve(String(targetPath)).startsWith(realQuarantineRoot + path.sep) &&
+            !path.basename(String(sourcePath)).startsWith('.tunesync.tmp.')
+          ) throw Object.assign(new Error('cross mount'), { code: 'EXDEV' });
+          fs.linkSync(sourcePath, targetPath);
+        },
+        readSync: (fd, buffer, offset, length, position) => {
+          const count = fs.readSync(fd, buffer, offset, length, position);
+          readCalls += 1;
+          if (!corrupted && readCalls === 2 && count === 0) {
+            const tempDirectory = fs.realpathSync(quarantineRoot);
+            const findTemporary = (directory: string): string | undefined => {
+              for (const name of fs.readdirSync(directory)) {
+                const candidate = path.join(directory, name);
+                if (name.startsWith('.tunesync.tmp.')) return candidate;
+                if (fs.statSync(candidate).isDirectory()) {
+                  const nested = findTemporary(candidate);
+                  if (nested) return nested;
+                }
+              }
+              return undefined;
+            };
+            const temporaryPath = findTemporary(tempDirectory);
+            if (temporaryPath) {
+              const fdToCorrupt = fs.openSync(temporaryPath, 'r+');
+              const firstByte = Buffer.alloc(1);
+              fs.readSync(fdToCorrupt, firstByte, 0, 1, 0);
+              firstByte[0] = firstByte[0]! ^ 0xff;
+              fs.writeSync(fdToCorrupt, firstByte, 0, 1, 0);
+              fs.closeSync(fdToCorrupt);
+              corrupted = true;
+            }
+          }
+          return count;
+        },
+        fsyncSync: (fd) => {
+          if (fs.fstatSync(fd).isFile()) temporaryFileSyncs += 1;
+          fs.fsyncSync(fd);
+        },
+      },
+    });
+    sourcePathForTest = fixture.duplicatePath;
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(corrupted).toBe(true);
+      expect(response.json().items[0].status).toBe('FAILED');
+      expect(fs.existsSync(sourcePathForTest)).toBe(true);
+      expect(fs.existsSync(response.json().items[0].targetPath)).toBe(false);
+      expect(temporaryFileSyncs).toBe(0);
+      expect(fs.readdirSync(path.dirname(response.json().items[0].targetPath)).some((name) => name.startsWith('.tunesync.tmp.'))).toBe(false);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('keeps the source and a concurrent replacement when EXDEV target validation detects replacement', async () => {
+    const quarantineRoot = tempDir('tunesync-quarantine-exdev-target-race-');
+    const realQuarantineRoot = fs.realpathSync(quarantineRoot);
+    let sourcePathForTest = '';
+    let publishedTarget = '';
+    let replaced = false;
+    const fixture = await createQuarantineFixture({
+      quarantineRoot,
+      fileSystem: {
+        linkSync: (sourcePath, targetPath) => {
+          if (
+            path.resolve(String(targetPath)).startsWith(realQuarantineRoot + path.sep) &&
+            !path.basename(String(sourcePath)).startsWith('.tunesync.tmp.')
+          ) throw Object.assign(new Error('cross mount'), { code: 'EXDEV' });
+          if (path.basename(String(sourcePath)).startsWith('.tunesync.tmp.')) publishedTarget = String(targetPath);
+          fs.linkSync(sourcePath, targetPath);
+        },
+        fsyncSync: (fd) => {
+          if (!replaced && publishedTarget && fs.fstatSync(fd).isDirectory()) {
+            fs.unlinkSync(publishedTarget);
+            fs.writeFileSync(publishedTarget, 'concurrent replacement');
+            replaced = true;
+          }
+          fs.fsyncSync(fd);
+        },
+      },
+    });
+    sourcePathForTest = fixture.duplicatePath;
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(response.json().items[0].status).toBe('FAILED');
+      expect(fs.existsSync(sourcePathForTest)).toBe(true);
+      expect(replaced).toBe(true);
+      expect(fs.readFileSync(publishedTarget, 'utf8')).toBe('concurrent replacement');
     } finally {
       await fixture.bundle.app.close();
     }
@@ -578,6 +773,19 @@ describe('local folder quarantine HTTP API', () => {
     insertItem.run('lopi_moved', batchId, fixture.duplicateFolderId, fixture.duplicatePath, movedTarget, movedSourceSnapshot.size, movedSourceSnapshot.mtimeMs, JSON.stringify([{ sourcePath: movedSidecarSource, targetPath: movedSidecarTarget, status: 'MOVED' }]), now, now);
     insertItem.run('lopi_both', batchId, fixture.duplicateFolderId, bothSource, bothTarget, Buffer.byteLength('target audio'), 1, '[]', now, now);
     insertItem.run('lopi_pending', batchId, fixture.duplicateFolderId, pendingSource, pendingTarget, Buffer.byteLength('pending audio'), 1, '[]', now, now);
+    const ownedTemporaries = [orphanTmp, recoverableStage].map((temporaryPath) => {
+      const identity = fs.lstatSync(temporaryPath, { bigint: true });
+      return {
+        path: temporaryPath,
+        sourcePath: fixture.duplicatePath,
+        targetPath: movedTarget,
+        device: String(identity.dev),
+        inode: String(identity.ino),
+      };
+    });
+    fixture.bundle.ctx.sqlite.prepare(`
+      UPDATE local_file_op_items SET temporary_files_json = ? WHERE id = 'lopi_moved'
+    `).run(JSON.stringify(ownedTemporaries));
     await fixture.bundle.app.close();
     const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
     try {
@@ -609,6 +817,327 @@ describe('local folder quarantine HTTP API', () => {
       expect(afterRestore.json().tracks).toHaveLength(1);
     } finally {
       await restarted.app.close();
+    }
+  });
+
+  it('reconciles sidecars still pending after a moved item was interrupted', async () => {
+    const fixture = await createQuarantineFixture();
+    const batchId = 'lopb_reconcile_pending_sidecars';
+    const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
+    fs.mkdirSync(batchRoot, { recursive: true });
+    const audioTarget = path.join(batchRoot, 'signal.flac');
+    fs.renameSync(fixture.duplicatePath, audioTarget);
+    const firstSource = path.join(fixture.duplicateAlbum, 'first.lrc');
+    const firstTarget = path.join(batchRoot, 'first.lrc');
+    const secondSource = path.join(fixture.duplicateAlbum, 'second.txt');
+    const secondTarget = path.join(batchRoot, 'second.txt');
+    const remainingSource = path.join(fixture.duplicateAlbum, 'remaining.lrc');
+    const remainingTarget = path.join(batchRoot, 'remaining.lrc');
+    fs.writeFileSync(firstTarget, 'first lyrics');
+    fs.writeFileSync(secondTarget, 'second lyrics');
+    fs.writeFileSync(remainingSource, 'remaining lyrics');
+    const secondTargetIdentity = fs.lstatSync(secondTarget, { bigint: true });
+    insertRunningQuarantineBatch(fixture, batchId);
+    insertRunningQuarantineItem(fixture, {
+      id: 'lopi_pending_sidecars',
+      batchId,
+      sourcePath: fixture.duplicatePath,
+      targetPath: audioTarget,
+      status: 'MOVED',
+      sidecars: [
+        { sourcePath: firstSource, targetPath: firstTarget, status: 'MOVED' },
+        {
+          sourcePath: secondSource,
+          targetPath: secondTarget,
+          status: 'PENDING',
+          sourceIdentity: '1:2',
+          targetIdentity: `${secondTargetIdentity.dev}:${secondTargetIdentity.ino}`,
+        },
+        { sourcePath: remainingSource, targetPath: remainingTarget, status: 'PENDING' },
+      ],
+    });
+    await fixture.bundle.app.close();
+    const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().items[0].sidecars.map((sidecar: { status: string }) => sidecar.status))
+        .toEqual(['MOVED', 'MOVED', 'SKIPPED']);
+      const restored = await restarted.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${batchId}/restore`, payload: {},
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+      expect(fs.readFileSync(firstSource, 'utf8')).toBe('first lyrics');
+      expect(fs.readFileSync(secondSource, 'utf8')).toBe('second lyrics');
+      expect(fs.existsSync(firstTarget)).toBe(false);
+      expect(fs.existsSync(secondTarget)).toBe(false);
+      expect(fs.readFileSync(remainingSource, 'utf8')).toBe('remaining lyrics');
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
+  it('does not purge a competing sidecar target found beside its source after restart', async () => {
+    const fixture = await createQuarantineFixture();
+    const batchId = 'lopb_reconcile_sidecar_conflict';
+    const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
+    fs.mkdirSync(batchRoot, { recursive: true });
+    const audioTarget = path.join(batchRoot, 'signal.flac');
+    fs.renameSync(fixture.duplicatePath, audioTarget);
+    const sidecarSource = path.join(fixture.duplicateAlbum, 'signal.lrc');
+    const sidecarTarget = path.join(batchRoot, 'signal.lrc');
+    fs.writeFileSync(sidecarSource, 'original lyrics');
+    fs.writeFileSync(sidecarTarget, 'unrelated target lyrics');
+    insertRunningQuarantineBatch(fixture, batchId);
+    insertRunningQuarantineItem(fixture, {
+      id: 'lopi_sidecar_conflict',
+      batchId,
+      sourcePath: fixture.duplicatePath,
+      targetPath: audioTarget,
+      status: 'MOVED',
+      sidecars: [{ sourcePath: sidecarSource, targetPath: sidecarTarget, status: 'PENDING' }],
+    });
+    await fixture.bundle.app.close();
+    const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().items[0].sidecars).toMatchObject([{ status: 'FAILED' }]);
+      const purge = await restarted.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${batchId}/purge`,
+        payload: { confirm: true, itemIds: ['lopi_sidecar_conflict'] },
+      });
+      expect(purge.statusCode, purge.body).toBe(200);
+      expect(fs.readFileSync(sidecarSource, 'utf8')).toBe('original lyrics');
+      expect(fs.readFileSync(sidecarTarget, 'utf8')).toBe('unrelated target lyrics');
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
+  it('removes only journaled temporary files and preserves unowned prefixed user files', async () => {
+    const fixture = await createQuarantineFixture();
+    const batchId = 'lopb_reconcile_owned_temporaries';
+    const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
+    fs.mkdirSync(batchRoot, { recursive: true });
+    const audioTarget = path.join(batchRoot, 'signal.flac');
+    const ownedTemp = path.join(batchRoot, '.tunesync.tmp.owned');
+    const unownedTemp = path.join(fixture.duplicateAlbum, '.tunesync.tmp.user');
+    const soleStage = path.join(batchRoot, '.tunesync.stage.sole');
+    fs.writeFileSync(ownedTemp, 'partial copy bytes');
+    fs.writeFileSync(unownedTemp, buildFlac('Signal'));
+    fs.writeFileSync(soleStage, 'only surviving stage data');
+    const ownedIdentity = fs.lstatSync(ownedTemp, { bigint: true });
+    insertRunningQuarantineBatch(fixture, batchId);
+    insertRunningQuarantineItem(fixture, {
+      id: 'lopi_owned_temporaries',
+      batchId,
+      sourcePath: fixture.duplicatePath,
+      targetPath: audioTarget,
+    });
+    fixture.bundle.ctx.sqlite.prepare(`
+      UPDATE local_file_op_items SET temporary_files_json = ? WHERE id = ?
+    `).run(JSON.stringify([{
+      path: ownedTemp,
+      sourcePath: fixture.duplicatePath,
+      targetPath: audioTarget,
+      device: String(ownedIdentity.dev),
+      inode: String(ownedIdentity.ino),
+    }]), 'lopi_owned_temporaries');
+    await fixture.bundle.app.close();
+    const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().items[0].status).toBe('SKIPPED');
+      expect(fs.existsSync(ownedTemp)).toBe(false);
+      expect(fs.readFileSync(unownedTemp)).toEqual(buildFlac('Signal'));
+      expect(fs.readFileSync(soleStage, 'utf8')).toBe('only surviving stage data');
+      expect(detail.json().batch.warnings.some((warning: string) => warning.includes('.tunesync.tmp.user'))).toBe(true);
+      expect(detail.json().batch.warnings.some((warning: string) => warning.includes('.tunesync.stage.sole'))).toBe(true);
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
+  it('keeps a pending source indexed when its registered root is unavailable during reconciliation', async () => {
+    const fixture = await createQuarantineFixture();
+    const batchId = 'lopb_reconcile_missing_mount';
+    const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
+    fs.mkdirSync(batchRoot, { recursive: true });
+    const audioTarget = path.join(batchRoot, 'signal.flac');
+    const originalIdentity = fs.lstatSync(fixture.duplicatePath, { bigint: true });
+    fs.copyFileSync(fixture.duplicatePath, audioTarget);
+    fs.unlinkSync(fixture.duplicatePath);
+    insertRunningQuarantineBatch(fixture, batchId);
+    insertRunningQuarantineItem(fixture, {
+      id: 'lopi_missing_mount',
+      batchId,
+      sourcePath: fixture.duplicatePath,
+      targetPath: audioTarget,
+      inodeKey: `${originalIdentity.dev}:${originalIdentity.ino}`,
+    });
+    fs.rmSync(fixture.duplicateRoot, { recursive: true, force: true });
+    await fixture.bundle.app.close();
+    const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().items[0].status).toBe('FAILED');
+      const tracks = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/${fixture.duplicateFolderId}/tracks` });
+      expect(tracks.statusCode, tracks.body).toBe(200);
+      expect(tracks.json().tracks.some((track: { id: string }) => track.id === fixture.duplicateTrack.id)).toBe(true);
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
+  it('rejects a changed source device when reconciling a missing source', async () => {
+    const fixture = await createQuarantineFixture();
+    const batchId = 'lopb_reconcile_changed_mount';
+    const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
+    fs.mkdirSync(batchRoot, { recursive: true });
+    const audioTarget = path.join(batchRoot, 'signal.flac');
+    const originalIdentity = fs.lstatSync(fixture.duplicatePath, { bigint: true });
+    fs.copyFileSync(fixture.duplicatePath, audioTarget);
+    fs.unlinkSync(fixture.duplicatePath);
+    insertRunningQuarantineBatch(fixture, batchId);
+    insertRunningQuarantineItem(fixture, {
+      id: 'lopi_changed_mount',
+      batchId,
+      sourcePath: fixture.duplicatePath,
+      targetPath: audioTarget,
+      inodeKey: `${originalIdentity.dev}:${originalIdentity.ino}`,
+    });
+    const sourceParent = path.dirname(fixture.duplicatePath);
+    const restarted = await buildServer({
+      dataDir: fixture.dataDir,
+      enableScheduler: false,
+      fileSystem: {
+        statBigintSync: (targetPath) => {
+          const stats = fs.statSync(targetPath, { bigint: true });
+          if (path.resolve(String(targetPath)) !== path.resolve(sourceParent)) return stats;
+          return new Proxy(stats, { get: (target, key, receiver) => key === 'dev'
+            ? Reflect.get(target, key, receiver) + 1n
+            : Reflect.get(target, key, receiver) });
+        },
+      },
+    });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      expect(detail.json().items[0].status).toBe('FAILED');
+      const tracks = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/${fixture.duplicateFolderId}/tracks` });
+      expect(tracks.json().tracks.some((track: { id: string }) => track.id === fixture.duplicateTrack.id)).toBe(true);
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
+  it('persists the rename fallback warning before a crash checkpoint and retains it after restart', async () => {
+    const quarantineRoot = tempDir('tunesync-quarantine-fallback-restart-');
+    const realQuarantineRoot = fs.realpathSync(quarantineRoot);
+    let readWarningsAtRename: (() => string[]) | null = null;
+    let warningWasDurableBeforeRename = false;
+    const fixture = await createQuarantineFixture({
+      quarantineRoot,
+      fileSystem: {
+        linkSync: (sourcePath, targetPath) => {
+          if (path.resolve(String(targetPath)).startsWith(realQuarantineRoot + path.sep)) {
+            throw Object.assign(new Error('hardlinks unavailable'), { code: 'EPERM' });
+          }
+          fs.linkSync(sourcePath, targetPath);
+        },
+        renameSync: (sourcePath, targetPath) => {
+          warningWasDurableBeforeRename = readWarningsAtRename?.().includes(QUARANTINE_FALLBACK_WARNING) ?? false;
+          fs.renameSync(sourcePath, targetPath);
+        },
+      },
+    });
+    readWarningsAtRename = () => {
+      const row = fixture.bundle.ctx.sqlite.prepare(`
+        SELECT warnings_json FROM local_file_op_batches WHERE status = 'RUNNING' LIMIT 1
+      `).get() as { warnings_json: string } | undefined;
+      return row ? JSON.parse(row.warnings_json) as string[] : [];
+    };
+    const batchIdHolder: { id?: string } = {};
+    try {
+      const response = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(warningWasDurableBeforeRename).toBe(true);
+      expect(response.json().batch.warnings).toContain(QUARANTINE_FALLBACK_WARNING);
+      batchIdHolder.id = response.json().batch.id;
+      fixture.bundle.ctx.sqlite.prepare(`
+        UPDATE local_file_op_batches SET status = 'RUNNING', finished_at = NULL WHERE id = ?
+      `).run(batchIdHolder.id);
+      await fixture.bundle.app.close();
+      const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+      try {
+        const detail = await restarted.app.inject({
+          method: 'GET', url: `/api/local-folders/operations/${batchIdHolder.id}`,
+        });
+        expect(detail.statusCode, detail.body).toBe(200);
+        expect(detail.json().batch.status).toBe('INTERRUPTED');
+        expect(detail.json().batch.warnings).toContain(QUARANTINE_FALLBACK_WARNING);
+      } finally {
+        await restarted.app.close();
+      }
+    } finally {
+      if (!batchIdHolder.id) await fixture.bundle.app.close();
+    }
+  });
+
+  it('removes all registered aliases of a moved source while retaining an independent hardlink', async () => {
+    const aliasRoot = path.join(os.tmpdir(), `tunesync-quarantine-reconcile-alias-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const fixture = await createMultipleDuplicateFixture({ duplicatePaths: ['Album/signal.flac'] });
+    let restarted: ServerBundle | undefined;
+    try {
+      const independentPath = path.join(fixture.duplicateRoot, 'Album', 'independent.flac');
+      fs.linkSync(path.join(fixture.duplicateRoot, 'Album', 'signal.flac'), independentPath);
+      const duplicateScan = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/${fixture.duplicateFolderId}/scan`,
+      });
+      expect(duplicateScan.statusCode, duplicateScan.body).toBe(200);
+      const nestedRoot = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders',
+        payload: { name: 'Nested alias', folderPath: path.join(fixture.duplicateRoot, 'Album') },
+      });
+      expect(nestedRoot.statusCode, nestedRoot.body).toBe(201);
+      fs.symlinkSync(fixture.duplicateRoot, aliasRoot, 'dir');
+      const registeredAlias = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders',
+        payload: { name: 'Symlink root alias', folderPath: aliasRoot },
+      });
+      expect(registeredAlias.statusCode, registeredAlias.body).toBe(201);
+      const nestedId = nestedRoot.json().folder.id as string;
+      const aliasId = registeredAlias.json().folder.id as string;
+      const batchId = 'lopb_reconcile_index_aliases';
+      const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
+      fs.mkdirSync(batchRoot, { recursive: true });
+      const sourcePath = path.join(fixture.duplicateRoot, 'Album', 'signal.flac');
+      const audioTarget = path.join(batchRoot, 'signal.flac');
+      fs.renameSync(sourcePath, audioTarget);
+      insertRunningQuarantineBatch(fixture, batchId);
+      insertRunningQuarantineItem(fixture, {
+        id: 'lopi_reconcile_index_aliases',
+        batchId,
+        sourcePath,
+        targetPath: audioTarget,
+      });
+      await fixture.bundle.app.close();
+      restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+      for (const folderId of [fixture.duplicateFolderId, nestedId, aliasId]) {
+        const tracks = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/${folderId}/tracks` });
+        expect(tracks.statusCode, tracks.body).toBe(200);
+        expect(tracks.json().tracks.map((track: { fileName: string }) => track.fileName).sort())
+          .toEqual(['independent.flac']);
+      }
+    } finally {
+      if (restarted) await restarted.app.close();
+      else await fixture.bundle.app.close();
+      fs.rmSync(aliasRoot, { force: true });
     }
   });
 

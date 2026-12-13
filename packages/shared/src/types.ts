@@ -1458,7 +1458,7 @@ export interface LocalFileOperationBatchDto {
   finishedAt: number | null;
 }
 
-export type LocalFileOperationSidecarStatus = 'MOVED' | 'RESTORED' | 'PURGED' | 'SKIPPED';
+export type LocalFileOperationSidecarStatus = 'PENDING' | 'MOVED' | 'FAILED' | 'RESTORED' | 'PURGED' | 'SKIPPED';
 
 export interface LocalFileOperationSidecarDto {
   sourcePath: string;

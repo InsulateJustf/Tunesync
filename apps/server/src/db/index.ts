@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS local_file_op_items (
   content_sha256 TEXT,
   inode_key TEXT,
   sidecars_json TEXT NOT NULL DEFAULT '[]',
+  temporary_files_json TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL,
   error_message TEXT,
   created_at INTEGER NOT NULL,
@@ -485,6 +486,12 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
     if (!localTrackColumns.has(name)) {
       sqlite.exec(`ALTER TABLE local_music_tracks ADD COLUMN ${name} ${definition}`);
     }
+  }
+  const localFileOpItemColumns = new Set(
+    (sqlite.prepare('PRAGMA table_info(local_file_op_items)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  if (!localFileOpItemColumns.has('temporary_files_json')) {
+    sqlite.exec("ALTER TABLE local_file_op_items ADD COLUMN temporary_files_json TEXT NOT NULL DEFAULT '[]'");
   }
   const runColumns = sqlite.prepare('PRAGMA table_info(sync_runs)').all() as Array<{ name: string }>;
   if (!runColumns.some((c) => c.name === 'removed_count')) {
