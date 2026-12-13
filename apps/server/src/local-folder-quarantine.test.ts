@@ -5,6 +5,7 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildServer, type ServerBundle } from './app.js';
 import type { LocalFileSystemAdapter } from './core/local-file-ops.js';
+import { localFileOpItems } from './db/index.js';
 
 const QUARANTINE_FALLBACK_WARNING = '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。';
 
@@ -396,6 +397,7 @@ describe('local folder quarantine HTTP API', () => {
       },
     };
     const fixture = await createQuarantineFixture({ quarantineRoot, fileSystem });
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.lrc'), 'unattempted lyrics');
     try {
       const response = await fixture.bundle.app.inject({
         method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
@@ -403,6 +405,8 @@ describe('local folder quarantine HTTP API', () => {
       expect(response.statusCode, response.body).toBe(200);
       const item = response.json().items[0];
       expect(item.status).toBe('SKIPPED');
+      expect(item.sidecars).toMatchObject([{ status: 'SKIPPED' }]);
+      expect(fs.readFileSync(path.join(fixture.duplicateAlbum, 'signal.lrc'), 'utf8')).toBe('unattempted lyrics');
       expect(fs.readFileSync(item.targetPath, 'utf8')).toBe('concurrent target');
       expect(fs.existsSync(fixture.duplicatePath)).toBe(true);
       const purge = await fixture.bundle.app.inject({
@@ -821,6 +825,79 @@ describe('local folder quarantine HTTP API', () => {
     }
   });
 
+  it('restores both sidecars from the actual journal checkpoint after the second source unlink', async () => {
+    let captureCheckpoint: (() => void) | undefined;
+    let checkpoint = '';
+    const fixture = await createQuarantineFixture({
+      fileSystem: {
+        unlinkSync: (filePath) => {
+          fs.unlinkSync(filePath);
+          if (String(filePath).endsWith('signal.txt')) captureCheckpoint?.();
+        },
+      },
+    });
+    const lyricSource = path.join(fixture.duplicateAlbum, 'signal.lrc');
+    const noteSource = path.join(fixture.duplicateAlbum, 'signal.txt');
+    fs.writeFileSync(lyricSource, 'lyrics');
+    fs.writeFileSync(noteSource, 'notes');
+    captureCheckpoint = () => {
+      const response = fixture.bundle.ctx.db.select().from(localFileOpItems).all()[0];
+      checkpoint = response?.sidecarsJson ?? '';
+    };
+    const moved = await fixture.bundle.app.inject({
+      method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+    });
+    expect(moved.statusCode, moved.body).toBe(200);
+    expect(JSON.parse(checkpoint).map((sidecar: { status: string }) => sidecar.status)).toEqual(['MOVED', 'PENDING']);
+    const { batch, items } = moved.json();
+    fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_batches SET status = ? WHERE id = ?').run('RUNNING', batch.id);
+    fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET status = ?, sidecars_json = ? WHERE id = ?')
+      .run('PENDING', checkpoint, items[0].id);
+    await fixture.bundle.app.close();
+    const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batch.id}` });
+      expect(detail.json().batch.status).toBe('INTERRUPTED');
+      expect(detail.json().items[0].sidecars.map((sidecar: { status: string }) => sidecar.status)).toEqual(['MOVED', 'MOVED']);
+      const restored = await restarted.app.inject({ method: 'POST', url: `/api/local-folders/operations/${batch.id}/restore`, payload: {} });
+      expect(restored.statusCode, restored.body).toBe(200);
+      expect(fs.readFileSync(fixture.duplicatePath)).toEqual(buildFlac('Signal'));
+      expect(fs.readFileSync(lyricSource, 'utf8')).toBe('lyrics');
+      expect(fs.readFileSync(noteSource, 'utf8')).toBe('notes');
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
+  it.each([false, true])('removes the interrupted source index even after its empty parent disappears (recorded aliases: %s)', async (recordedAliases) => {
+    const fixture = await createQuarantineFixture();
+    fixture.bundle.ctx.sqlite.prepare('CREATE TEMP TABLE crash_index_checkpoint AS SELECT * FROM local_music_tracks WHERE folder_id = ?')
+      .run(fixture.duplicateFolderId);
+    const moved = await fixture.bundle.app.inject({
+      method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: { ...fixture.payload, cleanupEmptyDirs: true },
+    });
+    expect(moved.statusCode, moved.body).toBe(200);
+    expect(moved.json().items[0].status).toBe('MOVED');
+    expect(fs.existsSync(fixture.duplicateAlbum)).toBe(false);
+    fixture.bundle.ctx.sqlite.prepare('INSERT INTO local_music_tracks SELECT * FROM crash_index_checkpoint').run();
+    fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_batches SET status = ? WHERE id = ?').run('RUNNING', moved.json().batch.id);
+    fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET status = ? WHERE id = ?').run('PENDING', moved.json().items[0].id);
+    if (!recordedAliases) fixture.bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET source_track_ids_json = ? WHERE id = ?')
+      .run('[]', moved.json().items[0].id);
+    await fixture.bundle.app.close();
+    const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
+    try {
+      const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${moved.json().batch.id}` });
+      expect(detail.json().batch.status).toBe('INTERRUPTED');
+      expect(detail.json().items[0].status).toBe('MOVED');
+      const indexed = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/${fixture.duplicateFolderId}/tracks` });
+      expect(indexed.statusCode, indexed.body).toBe(200);
+      expect(indexed.json().tracks).toEqual([]);
+    } finally {
+      await restarted.app.close();
+    }
+  });
+
   it('reconciles sidecars still pending after a moved item was interrupted', async () => {
     const fixture = await createQuarantineFixture();
     const batchId = 'lopb_reconcile_pending_sidecars';
@@ -878,7 +955,7 @@ describe('local folder quarantine HTTP API', () => {
     }
   });
 
-  it('does not purge a competing sidecar target found beside its source after restart', async () => {
+  it.each(['both-present', 'recorded-replacement', 'legacy-plan'])('does not adopt or purge a competing sidecar target after restart (%s)', async (scenario) => {
     const fixture = await createQuarantineFixture();
     const batchId = 'lopb_reconcile_sidecar_conflict';
     const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
@@ -888,15 +965,24 @@ describe('local folder quarantine HTTP API', () => {
     const sidecarSource = path.join(fixture.duplicateAlbum, 'signal.lrc');
     const sidecarTarget = path.join(batchRoot, 'signal.lrc');
     fs.writeFileSync(sidecarSource, 'original lyrics');
+    fs.writeFileSync(sidecarTarget, 'original target lyrics');
+    const originalTarget = fs.lstatSync(sidecarTarget, { bigint: true });
+    fs.renameSync(sidecarTarget, `${sidecarTarget}.original`);
     fs.writeFileSync(sidecarTarget, 'unrelated target lyrics');
+    if (scenario !== 'both-present') fs.unlinkSync(sidecarSource);
     insertRunningQuarantineBatch(fixture, batchId);
     insertRunningQuarantineItem(fixture, {
       id: 'lopi_sidecar_conflict',
       batchId,
       sourcePath: fixture.duplicatePath,
       targetPath: audioTarget,
-      status: 'MOVED',
-      sidecars: [{ sourcePath: sidecarSource, targetPath: sidecarTarget, status: 'PENDING' }],
+      status: scenario === 'legacy-plan' ? 'PENDING' : 'MOVED',
+      sidecars: [{
+        sourcePath: sidecarSource,
+        targetPath: sidecarTarget,
+        status: scenario === 'both-present' ? 'PENDING' : 'MOVED',
+        ...(scenario === 'recorded-replacement' ? { targetIdentity: `${originalTarget.dev}:${originalTarget.ino}` } : {}),
+      }],
     });
     await fixture.bundle.app.close();
     const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
@@ -909,14 +995,15 @@ describe('local folder quarantine HTTP API', () => {
         payload: { confirm: true, itemIds: ['lopi_sidecar_conflict'] },
       });
       expect(purge.statusCode, purge.body).toBe(200);
-      expect(fs.readFileSync(sidecarSource, 'utf8')).toBe('original lyrics');
+      if (scenario === 'both-present') expect(fs.readFileSync(sidecarSource, 'utf8')).toBe('original lyrics');
+      else expect(fs.existsSync(sidecarSource)).toBe(false);
       expect(fs.readFileSync(sidecarTarget, 'utf8')).toBe('unrelated target lyrics');
     } finally {
       await restarted.app.close();
     }
   });
 
-  it('removes only journaled temporary files and preserves unowned prefixed user files', async () => {
+  it.each(['unchanged', 'replaced', 'modified'])('cleans owned partial temporaries only with an intact original source (%s)', async (sourceState) => {
     const fixture = await createQuarantineFixture();
     const batchId = 'lopb_reconcile_owned_temporaries';
     const batchRoot = path.join(fs.realpathSync(fixture.quarantineRoot), batchId);
@@ -949,13 +1036,23 @@ describe('local folder quarantine HTTP API', () => {
       sourceSize: fs.statSync(fixture.duplicatePath).size,
       sourceMtimeMs: fs.statSync(fixture.duplicatePath).mtimeMs,
     }]), 'lopi_owned_temporaries');
+    const originalSource = fs.statSync(fixture.duplicatePath);
+    if (sourceState === 'replaced') {
+      fs.renameSync(fixture.duplicatePath, `${fixture.duplicatePath}.original`);
+      fs.writeFileSync(fixture.duplicatePath, Buffer.alloc(originalSource.size, 65));
+      fs.utimesSync(fixture.duplicatePath, originalSource.atime, originalSource.mtime);
+    } else if (sourceState === 'modified') {
+      fs.writeFileSync(fixture.duplicatePath, Buffer.alloc(originalSource.size, 66));
+      fs.utimesSync(fixture.duplicatePath, originalSource.atime, (originalSource.mtimeMs + 2000) / 1000);
+    }
     await fixture.bundle.app.close();
     const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
     try {
       const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
       expect(detail.statusCode, detail.body).toBe(200);
       expect(detail.json().items[0].status).toBe('SKIPPED');
-      expect(fs.existsSync(ownedTemp)).toBe(false);
+      expect(fs.existsSync(ownedTemp)).toBe(sourceState !== 'unchanged');
+      if (sourceState !== 'unchanged') expect(fs.readFileSync(ownedTemp, 'utf8')).toBe('partial copy bytes');
       expect(fs.readFileSync(unownedTemp)).toEqual(buildFlac('Signal'));
       expect(fs.readFileSync(soleStage, 'utf8')).toBe('only surviving stage data');
       expect(detail.json().batch.warnings.some((warning: string) => warning.includes('.tunesync.tmp.user'))).toBe(true);

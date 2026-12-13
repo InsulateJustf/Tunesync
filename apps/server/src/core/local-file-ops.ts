@@ -1256,8 +1256,12 @@ export class LocalFileOpsService {
         if (batch.transferMode === 'MOVE') {
           if (target?.isFile() && !source) {
             const targetIdentity = this.fs.lstatBigintSync(sidecar.targetPath);
-            if (hasIdentity(sidecar.targetIdentity, targetIdentity) || hasIdentity(sidecar.sourceIdentity, targetIdentity) ||
-              (sidecar.status === 'MOVED' && item.status === 'MOVED' && !sidecar.targetIdentity && !sidecar.sourceIdentity)) {
+            const owned = sidecar.targetIdentity
+              ? hasIdentity(sidecar.targetIdentity, targetIdentity)
+              : sidecar.sourceIdentity
+                ? hasIdentity(sidecar.sourceIdentity, targetIdentity)
+                : sidecar.status === 'MOVED' && item.status === 'MOVED';
+            if (owned) {
               return { ...sidecar, status: 'MOVED', targetIdentity: identityKey(targetIdentity) };
             }
             warnings.add(`启动对账无法证明伴随文件目标归属：${path.basename(sidecar.targetPath)}`);
@@ -1314,9 +1318,19 @@ export class LocalFileOpsService {
             if (!folder) throw new Error('registered root unavailable');
             this.fs.statBigintSync(folder.folderPath);
             const expectedDevice = item.inodeKey?.split(':', 1)[0];
-            const parentStat = this.fs.statBigintSync(path.dirname(item.sourcePath));
-            if (expectedDevice && String(parentStat.dev) !== expectedDevice) {
-              throw new Error('source device changed');
+            const root = path.resolve(folder.folderPath);
+            let ancestor = path.dirname(path.resolve(item.sourcePath));
+            while (true) {
+              try {
+                const parentStat = this.fs.statBigintSync(ancestor);
+                if (expectedDevice && String(parentStat.dev) !== expectedDevice) {
+                  throw new Error('source device changed');
+                }
+                break;
+              } catch (error) {
+                if (errorCode(error) !== 'ENOENT' || ancestor === root || !isWithin(root, ancestor)) throw error;
+                ancestor = path.dirname(ancestor);
+              }
             }
           } catch (error) {
             const message = `启动对账无法确认源挂载仍可用（${errorCode(error) ?? 'UNKNOWN'}），已保留索引并标记失败。`;
@@ -1379,18 +1393,26 @@ export class LocalFileOpsService {
       }
       return;
     }
-    let sourceKey: string;
-    try {
-      sourceKey = this.entryKeyForPath(item.sourcePath);
-    } catch {
-      return;
-    }
+    const sourceFolder = folders.get(item.folderId);
+    if (!sourceFolder) return;
+    const canonicalIndexedPath = (folder: FolderRow, relativePath: string): string | null => {
+      try {
+        return path.resolve(this.fs.realpathSync(folder.folderPath), relativePath);
+      } catch {
+        return null;
+      }
+    };
+    const sourcePath = canonicalIndexedPath(sourceFolder, path.relative(sourceFolder.folderPath, item.sourcePath));
+    if (!sourcePath) return;
     const candidates = this.ctx.db.select({
       id: localMusicTracks.id,
       folderId: localMusicTracks.folderId,
       relativePath: localMusicTracks.relativePath,
     }).from(localMusicTracks).all();
-    const aliases = this.findAliasedTrackIds(sourceKey, candidates, folders);
+    const aliases = candidates.flatMap((candidate) => {
+      const folder = folders.get(candidate.folderId);
+      return folder && canonicalIndexedPath(folder, candidate.relativePath) === sourcePath ? [candidate.id] : [];
+    });
     if (aliases.length === 0) return;
     const aliasRows = this.ctx.db.select({ folderId: localMusicTracks.folderId })
       .from(localMusicTracks).where(inArray(localMusicTracks.id, aliases)).all();
