@@ -358,6 +358,7 @@ export function LocalMusicFolderPanel({
     <div className="space-y-5">
       <Card>
         <CardHeader
+          className="flex-col items-stretch sm:flex-row sm:items-center"
           icon={<HardDrive className="size-4 text-blue-600 dark:text-blue-400" />}
           title={t('localFolders.title')}
           description={t('localFolders.desc')}
@@ -375,7 +376,7 @@ export function LocalMusicFolderPanel({
           }
         />
         <CardBody>
-          <div className="mb-4 flex rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/60 p-1" role="tablist" aria-label={t('localFolders.viewsLabel')}>
+          <div className="mb-4 grid grid-cols-2 gap-1 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/60 p-1 sm:grid-cols-4" role="tablist" aria-label={t('localFolders.viewsLabel')}>
             {[
               { id: 'manage', label: t('localFolders.viewManage') },
               { id: 'dedup', label: t('localFolders.viewDedup') },
@@ -388,7 +389,7 @@ export function LocalMusicFolderPanel({
                 role="tab"
                 aria-selected={index === 0}
                 disabled={index !== 0}
-                className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium ${index === 0 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : 'text-slate-400 dark:text-zinc-600 cursor-not-allowed'}`}
+                className={`min-w-0 break-words rounded-lg px-3 py-2 text-xs font-medium ${index === 0 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : 'text-slate-400 dark:text-zinc-600 cursor-not-allowed'}`}
               >
                 {view.label}
               </button>
