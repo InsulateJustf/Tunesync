@@ -172,7 +172,7 @@ function sameCreatedLink(left: BigIntStats, right: BigIntStats): boolean {
 }
 
  type MoveNoReplaceResult = 'MOVED' | 'EXISTS' | 'CHANGED' | 'SOURCE_DRIFT' | 'TARGET_DRIFT';
-type OrganizePathPair = { sourcePath: string; targetPath: string; sidecar?: StoredSidecar };
+type OrganizePathPair = { sourcePath: string; targetPath: string; sidecar?: StoredSidecar; sourceIdentity?: string };
 type OrganizeMoveUnit = { id: string; row: ItemRow; pairs: OrganizePathPair[]; staged: boolean };
 type OrganizeMoveStep = { id: string; stage: boolean };
 
@@ -218,7 +218,7 @@ export class LocalFileOpsService {
 
   private toItemDto(row: ItemRow, batch: BatchRow): LocalFileOperationItemDto {
     const sidecars = parseSidecars(row.sidecarsJson);
-    const stagedAudio = this.stagedPathFor(row, { sourcePath: row.sourcePath, targetPath: row.targetPath });
+    const stagedAudio = this.resolveOwnedStage(row, { sourcePath: row.sourcePath, targetPath: row.targetPath });
     let targetAudio = false;
     let targetStat: Stat | null = null;
     if (row.status === 'MOVED') {
@@ -238,7 +238,7 @@ export class LocalFileOpsService {
     }
     const recoverableSidecar = sidecars.some((sidecar) => {
       if (sidecar.status === 'RESTORED' || sidecar.status === 'PURGED') return false;
-      const stage = this.stagedPathFor(row, { sourcePath: sidecar.sourcePath, targetPath: sidecar.targetPath, sidecar });
+      const stage = this.resolveOwnedStage(row, { sourcePath: sidecar.sourcePath, targetPath: sidecar.targetPath, sidecar });
       if (stage) return true;
       if ((sidecar.status !== 'MOVED' && sidecar.status !== 'FAILED') || !sidecar.targetIdentity) return false;
       try {
@@ -965,7 +965,7 @@ export class LocalFileOpsService {
     });
   }
 
-  private stagedPathFor(row: ItemRow, pair: OrganizePathPair): string | null {
+  private resolveOwnedStage(row: ItemRow, pair: OrganizePathPair): { path: string; identity: string } | null {
     const expectedIdentity = pair.sidecar
       ? pair.sourcePath === pair.sidecar.targetPath
         ? pair.sidecar.targetIdentity ?? pair.sidecar.sourceIdentity
@@ -973,7 +973,7 @@ export class LocalFileOpsService {
       : pair.sourcePath === row.targetPath
         ? row.targetInodeKey ?? row.inodeKey
         : row.inodeKey;
-    const ownership = parseTemporaryFiles(row.temporaryFilesJson).find((entry) =>
+    const matchingOwnership = parseTemporaryFiles(row.temporaryFilesJson).filter((entry) =>
       path.basename(entry.path).startsWith('.tunesync.stage.') && (
         (path.resolve(entry.sourcePath) === path.resolve(pair.sourcePath) &&
           path.resolve(entry.targetPath) === path.resolve(pair.targetPath)) ||
@@ -981,30 +981,38 @@ export class LocalFileOpsService {
           path.resolve(entry.targetPath) === path.resolve(pair.sourcePath))
       ),
     );
-    if (ownership) {
+    for (const ownership of matchingOwnership) {
       try {
         const identity = this.fs.lstatBigintSync(ownership.path);
-        if (hasIdentity(`${ownership.device}:${ownership.inode}`, identity)) return ownership.path;
+        const ownedIdentity = `${ownership.device}:${ownership.inode}`;
+        if (identity.isFile() && hasIdentity(ownedIdentity, identity)) {
+          return { path: ownership.path, identity: ownedIdentity };
+        }
       } catch {
-        // Try to rediscover an unrecorded stage by its original file identity.
+        // A later journal record may describe the live stage.
       }
     }
-    if (!expectedIdentity) return null;
-    const directory = path.dirname(pair.sourcePath);
-    let names: string[];
-    try {
-      names = this.fs.readdirSync(directory);
-    } catch {
-      return null;
-    }
-    for (const name of names) {
-      if (!name.startsWith('.tunesync.stage.')) continue;
-      const candidate = path.join(directory, name);
+    if (matchingOwnership.length > 0 || !expectedIdentity) return null;
+
+    const directories = new Set([path.dirname(pair.sourcePath), path.dirname(pair.targetPath)]);
+    for (const directory of directories) {
+      let names: string[];
       try {
-        const identity = this.fs.lstatBigintSync(candidate);
-        if (identity.isFile() && identityKey(identity) === expectedIdentity) return candidate;
+        names = this.fs.readdirSync(directory);
       } catch {
-        // Continue until the exact original inode is found.
+        continue;
+      }
+      for (const name of names) {
+        if (!name.startsWith('.tunesync.stage.')) continue;
+        const candidate = path.join(directory, name);
+        try {
+          const identity = this.fs.lstatBigintSync(candidate);
+          if (identity.isFile() && identityKey(identity) === expectedIdentity) {
+            return { path: candidate, identity: expectedIdentity };
+          }
+        } catch {
+          // Continue until a permitted journal identity is found.
+        }
       }
     }
     return null;
@@ -1585,8 +1593,8 @@ export class LocalFileOpsService {
       const movePair = (unit: OrganizeMoveUnit, pair: OrganizePathPair): MoveNoReplaceResult => {
         const currentRow = this.ctx.db.select().from(localFileOpItems)
           .where(eq(localFileOpItems.id, unit.row.id)).get()!;
-        const stagedPath = this.stagedPathFor(currentRow, pair);
-        const sourcePath = stagedPath ?? pair.sourcePath;
+        const stagedPath = this.resolveOwnedStage(currentRow, pair);
+        const sourcePath = stagedPath?.path ?? pair.sourcePath;
         const sourceStat = pathStat(this.fs, sourcePath);
         if (!sourceStat?.isFile()) return 'CHANGED';
         if (!pair.sidecar && (
@@ -1596,6 +1604,7 @@ export class LocalFileOpsService {
         if (existingTarget && !this.samePhysicalEntry(existingTarget, sourcePath)) return 'EXISTS';
         const expectedSource = pair.sidecar ? undefined : sourceStat;
         const result = this.moveNoReplace(sourcePath, pair.targetPath, expectedSource, {
+          ...(stagedPath ? { expectedSourceIdentity: stagedPath.identity } : {}),
           onFallback: () => this.persistBatchWarning(batchId, warnings, HARDLINK_FALLBACK_WARNING),
           onPublished: (identity) => {
             if (pair.sidecar) {
@@ -1635,7 +1644,7 @@ export class LocalFileOpsService {
           const audioPair = unit.pairs[0]!;
           const currentRow = this.ctx.db.select().from(localFileOpItems)
             .where(eq(localFileOpItems.id, unit.row.id)).get()!;
-          const stagedAudio = this.stagedPathFor(currentRow, audioPair);
+          const stagedAudio = this.resolveOwnedStage(currentRow, audioPair);
           const audioResult = movePair(unit, audioPair);
           if (audioResult === 'MOVED') {
             status = 'MOVED';
@@ -1693,7 +1702,7 @@ export class LocalFileOpsService {
         }
         const currentItem = this.ctx.db.select().from(localFileOpItems)
           .where(eq(localFileOpItems.id, unit.row.id)).get()!;
-        const currentAudioStage = this.stagedPathFor(currentItem, { sourcePath: currentItem.sourcePath, targetPath: currentItem.targetPath });
+        const currentAudioStage = this.resolveOwnedStage(currentItem, { sourcePath: currentItem.sourcePath, targetPath: currentItem.targetPath });
         if (currentAudioStage && !pathStat(this.fs, currentItem.sourcePath)) {
           this.removeMovedSourceFromIndex(currentItem, folderRows, affectedFolderIds);
         }
@@ -2182,8 +2191,18 @@ export class LocalFileOpsService {
     const units: OrganizeMoveUnit[] = [];
     for (const row of selectedItems) {
       const forwardAudioPair: OrganizePathPair = { sourcePath: row.sourcePath, targetPath: row.targetPath };
-      const stagedAudio = this.stagedPathFor(row, forwardAudioPair);
-      const targetAudio = pathStat(this.fs, row.targetPath);
+      const stagedAudio = this.resolveOwnedStage(row, forwardAudioPair);
+      let targetAudio: Stat | null = null;
+      try {
+        targetAudio = pathStat(this.fs, row.targetPath);
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') throw error;
+        if (!stagedAudio) {
+          const message = 'The organized track is missing or changed; it was not restored.';
+          warnings.add(message);
+          this.setItem(row, { errorMessage: message });
+        }
+      }
       let ownedTargetAudio = false;
       if (row.status === 'MOVED' && targetAudio?.isFile() && row.targetInodeKey && targetAudio.size === row.fileSizeBytes) {
         try {
@@ -2193,20 +2212,30 @@ export class LocalFileOpsService {
           ownedTargetAudio = false;
         }
       }
-      const audioSourcePath = stagedAudio ?? (ownedTargetAudio ? row.targetPath : null);
+      const audioSourcePath = stagedAudio?.path ?? (ownedTargetAudio ? row.targetPath : null);
       const pairs: OrganizePathPair[] = [];
       if (row.status !== 'RESTORED' && audioSourcePath) {
-        pairs.push({ sourcePath: audioSourcePath, targetPath: row.sourcePath });
+        pairs.push({
+          sourcePath: audioSourcePath,
+          targetPath: row.sourcePath,
+          ...(stagedAudio ? { sourceIdentity: stagedAudio.identity } : {}),
+        });
       }
 
       for (const sidecar of parseSidecars(row.sidecarsJson)) {
-        const stagedSidecar = this.stagedPathFor(row, {
+        const stagedSidecar = this.resolveOwnedStage(row, {
           sourcePath: sidecar.sourcePath,
           targetPath: sidecar.targetPath,
           sidecar,
         });
         if (sidecar.status === 'RESTORED' || sidecar.status === 'PURGED' || (sidecar.status === 'SKIPPED' && !stagedSidecar)) continue;
-        const target = pathStat(this.fs, sidecar.targetPath);
+        let target: Stat | null = null;
+        try {
+          target = pathStat(this.fs, sidecar.targetPath);
+        } catch (error) {
+          if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') throw error;
+          if (!stagedSidecar) warnings.add(`The Sidecar could not be restored: ${path.basename(sidecar.sourcePath)}`);
+        }
         let ownedTarget = false;
         if ((sidecar.status === 'MOVED' || sidecar.status === 'FAILED') && target?.isFile() && sidecar.targetIdentity) {
           try {
@@ -2215,9 +2244,14 @@ export class LocalFileOpsService {
             ownedTarget = false;
           }
         }
-        const sidecarSourcePath = stagedSidecar ?? (ownedTarget ? sidecar.targetPath : null);
+        const sidecarSourcePath = stagedSidecar?.path ?? (ownedTarget ? sidecar.targetPath : null);
         if (sidecarSourcePath) {
-          pairs.push({ sourcePath: sidecarSourcePath, targetPath: sidecar.sourcePath, sidecar });
+          pairs.push({
+            sourcePath: sidecarSourcePath,
+            targetPath: sidecar.sourcePath,
+            sidecar,
+            ...(stagedSidecar ? { sourceIdentity: stagedSidecar.identity } : {}),
+          });
         }
       }
       if (pairs.length > 0) units.push({ id: row.id, row, pairs, staged: false });
@@ -2244,37 +2278,55 @@ export class LocalFileOpsService {
     for (const unit of units) {
       const audioPair = unit.pairs.find((pair) => !pair.sidecar);
       if (!audioPair) continue;
+      const forwardPair: OrganizePathPair = { sourcePath: unit.row.sourcePath, targetPath: unit.row.targetPath };
+      const verifiedStage = this.resolveOwnedStage(unit.row, forwardPair);
+      let publishedTarget: Stat | null = null;
+      let publishedParent: BigIntStats | null = null;
       try {
-        const publishedTarget = pathStat(this.fs, unit.row.targetPath);
-        if (!publishedTarget?.isFile() || !unit.row.targetInodeKey ||
-          !hasIdentity(unit.row.targetInodeKey, this.fs.lstatBigintSync(unit.row.targetPath))) {
-          indexedIdsByItem.set(unit.id, []);
-          continue;
+        publishedTarget = pathStat(this.fs, unit.row.targetPath);
+        if (!publishedTarget) {
+          const parent = this.fs.statBigintSync(path.dirname(unit.row.targetPath));
+          if (parent.isDirectory()) publishedParent = parent;
         }
-        indexedIdsByItem.set(
-          unit.id,
-          this.findAliasedTrackIds(this.entryKeyForPath(unit.row.targetPath), candidateRows, folders),
-        );
-      } catch {
-        const aliases: string[] = [];
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') throw error;
+      }
+
+      if (publishedTarget?.isFile() && unit.row.targetInodeKey) {
         try {
-          const publishedParent = this.fs.statBigintSync(path.dirname(unit.row.targetPath));
-          const publishedName = path.basename(unit.row.targetPath);
-          for (const candidate of candidateRows) {
-            if (path.basename(candidate.relativePath) !== publishedName) continue;
-            const folder = folders.get(candidate.folderId);
-            if (!folder) continue;
-            const candidatePath = path.resolve(folder.folderPath, candidate.relativePath);
-            const candidateParent = this.fs.statBigintSync(path.dirname(candidatePath));
-            if (publishedParent.dev === candidateParent.dev && publishedParent.ino === candidateParent.ino) {
-              aliases.push(candidate.id);
-            }
+          if (hasIdentity(unit.row.targetInodeKey, this.fs.lstatBigintSync(unit.row.targetPath))) {
+            indexedIdsByItem.set(
+              unit.id,
+              this.findAliasedTrackIds(this.entryKeyForPath(unit.row.targetPath), candidateRows, folders),
+            );
+            continue;
           }
         } catch {
-          // A missing or inaccessible parent leaves the recorded index rows untouched.
+          // Continue only to a verified reverse stage with an absent published leaf.
         }
-        indexedIdsByItem.set(unit.id, aliases);
       }
+      if (!verifiedStage || publishedTarget || !publishedParent) {
+        indexedIdsByItem.set(unit.id, []);
+        continue;
+      }
+
+      const aliases: string[] = [];
+      const publishedName = path.basename(unit.row.targetPath);
+      for (const candidate of candidateRows) {
+        if (path.basename(candidate.relativePath) !== publishedName) continue;
+        const folder = folders.get(candidate.folderId);
+        if (!folder) continue;
+        const candidatePath = path.resolve(folder.folderPath, candidate.relativePath);
+        try {
+          const candidateParent = this.fs.statBigintSync(path.dirname(candidatePath));
+          if (publishedParent.dev === candidateParent.dev && publishedParent.ino === candidateParent.ino) {
+            aliases.push(candidate.id);
+          }
+        } catch {
+          // Ignore aliases whose registered parent is no longer accessible.
+        }
+      }
+      indexedIdsByItem.set(unit.id, aliases);
     }
 
     const persistFallbackWarning = () => this.persistBatchWarning(batch.id, warnings, HARDLINK_FALLBACK_WARNING);
@@ -2287,13 +2339,13 @@ export class LocalFileOpsService {
       const forwardPair: OrganizePathPair = pair.sidecar
         ? { sourcePath: sidecar?.sourcePath ?? pair.sidecar.sourcePath, targetPath: sidecar?.targetPath ?? pair.sidecar.targetPath, sidecar }
         : { sourcePath: currentRow.sourcePath, targetPath: currentRow.targetPath };
-      const ownedStagePath = this.stagedPathFor(currentRow, forwardPair);
-      const stageOwnership = ownedStagePath && path.resolve(ownedStagePath) === path.resolve(pair.sourcePath)
-        ? parseTemporaryFiles(currentRow.temporaryFilesJson).find((entry) => path.resolve(entry.path) === path.resolve(ownedStagePath))
+      const ownedStage = this.resolveOwnedStage(currentRow, forwardPair);
+      const stageOwnership = ownedStage && path.resolve(ownedStage.path) === path.resolve(pair.sourcePath)
+        ? parseTemporaryFiles(currentRow.temporaryFilesJson).find((entry) => path.resolve(entry.path) === path.resolve(ownedStage.path))
         : undefined;
-      const expectedIdentity = stageOwnership
+      const expectedIdentity = pair.sourceIdentity ?? (stageOwnership
         ? `${stageOwnership.device}:${stageOwnership.inode}`
-        : pair.sidecar ? sidecar?.targetIdentity : currentRow.targetInodeKey;
+        : ownedStage?.identity ?? (pair.sidecar ? sidecar?.targetIdentity : currentRow.targetInodeKey));
       let sourceStat: Stat | null;
       let sourceIdentity: BigIntStats;
       try {
@@ -2336,16 +2388,12 @@ export class LocalFileOpsService {
     const movePair = (unit: OrganizeMoveUnit, pair: OrganizePathPair): MoveNoReplaceResult => {
       const currentRow = this.ctx.db.select().from(localFileOpItems)
         .where(eq(localFileOpItems.id, unit.row.id)).get()!;
-      const recordedStage = this.stagedPathFor(currentRow, pair);
-      const sourcePath = recordedStage ?? pair.sourcePath;
+      const recordedStage = this.resolveOwnedStage(currentRow, pair);
+      const sourcePath = recordedStage?.path ?? pair.sourcePath;
       const sourceStat = pathStat(this.fs, sourcePath);
       if (!sourceStat?.isFile()) return 'CHANGED';
-      const stageOwnership = recordedStage
-        ? parseTemporaryFiles(currentRow.temporaryFilesJson).find((entry) => path.resolve(entry.path) === path.resolve(recordedStage))
-        : undefined;
-      const expectedIdentity = stageOwnership
-        ? `${stageOwnership.device}:${stageOwnership.inode}`
-        : pair.sidecar ? pair.sidecar.targetIdentity : currentRow.targetInodeKey;
+      const expectedIdentity = pair.sourceIdentity ?? recordedStage?.identity ??
+        (pair.sidecar ? pair.sidecar.targetIdentity : currentRow.targetInodeKey);
       if (!expectedIdentity) return 'CHANGED';
       try {
         if (!hasIdentity(expectedIdentity, this.fs.lstatBigintSync(sourcePath))) return 'CHANGED';

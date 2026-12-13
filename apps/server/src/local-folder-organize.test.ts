@@ -525,6 +525,54 @@ describe('local folder organize HTTP API', () => {
     expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
   });
 
+  it('recovers an unjournaled stage left by a rename-fallback interruption', async () => {
+    const dataDir = tempDir('tunesync-organize-unjournaled-stage-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const sourcePath = path.join(musicRoot, 'song.flac');
+    const publishedPath = path.join(musicRoot, 'Song.flac');
+    const audioBytes = taggedFlac('Song');
+    fs.writeFileSync(sourcePath, audioBytes);
+    let failAfterStageRename = true;
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      linkSync: (source, target) => {
+        if (path.basename(String(target)).startsWith('.tunesync.stage.')) {
+          throw Object.assign(new Error('link denied'), { code: 'EPERM' });
+        }
+        if (path.basename(String(source)).startsWith('.tunesync.stage.') && path.resolve(String(target)) === publishedPath) {
+          throw Object.assign(new Error('publish interrupted'), { code: 'EIO' });
+        }
+        fs.linkSync(source, target);
+      },
+      lstatBigintSync: (filePath) => {
+        const identity = fs.lstatSync(filePath, { bigint: true });
+        if (failAfterStageRename && path.basename(String(filePath)).startsWith('.tunesync.stage.')) {
+          failAfterStageRename = false;
+          throw Object.assign(new Error('interrupted after fallback rename'), { code: 'EIO' });
+        }
+        return identity;
+      },
+    };
+    const bundle = await buildServer({ dataDir, fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<Title>' };
+    const preview = await previewOrganize(bundle, options);
+    const mutation = await executeReadyItems(bundle, preview, options);
+    expect(mutation.items[0]?.status).toBe('FAILED');
+    expect(fs.existsSync(sourcePath)).toBe(false);
+    const stage = fs.readdirSync(musicRoot).find((name) => name.startsWith('.tunesync.stage.'));
+    expect(stage).toBeDefined();
+    const history = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/operations/${mutation.batch.id}` });
+    expect(history.statusCode).toBe(200);
+    expect(history.json().items[0].restoreAvailable).toBe(true);
+
+    const restore = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(restore.statusCode).toBe(200);
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    expect(fs.existsSync(path.join(musicRoot, stage!))).toBe(false);
+  });
+
   it('removes staged sources from the index and exposes Restore after publication failure', async () => {
     const dataDir = tempDir('tunesync-organize-failed-stage-index-');
     const musicRoot = path.join(dataDir, 'music');
@@ -957,6 +1005,19 @@ describe('local folder organize HTTP API', () => {
     expect(fs.existsSync(sourceA)).toBe(false);
     const ownedStages = fs.readdirSync(secondDir).filter((name) => name.startsWith('.tunesync.stage.'));
     expect(ownedStages).toHaveLength(2);
+    const itemRow = bundle.ctx.sqlite.prepare('SELECT temporary_files_json FROM local_file_op_items WHERE id = ?')
+      .get(itemA.id) as { temporary_files_json: string };
+    const stageJournal = JSON.parse(itemRow.temporary_files_json) as Array<Record<string, string>>;
+    const staleStage = {
+      ...stageJournal[0]!,
+      path: path.join(firstDir, '.tunesync.stage.stale'),
+      sourcePath: itemA.sourcePath,
+      targetPath: itemA.targetPath,
+      device: '0',
+      inode: '0',
+    };
+    bundle.ctx.sqlite.prepare('UPDATE local_file_op_items SET temporary_files_json = ? WHERE id = ?')
+      .run(JSON.stringify([staleStage, ...stageJournal]), itemA.id);
     const history = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/operations/${mutation.batch.id}` });
     expect(history.json().items.find((item: { id: string }) => item.id === itemA.id).restoreAvailable).toBe(true);
     const indexed = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folderId}/tracks` });
@@ -974,6 +1035,63 @@ describe('local folder organize HTTP API', () => {
     expect(finalIndex.json().tracks.map((track: { title: string }) => track.title).sort()).toEqual(['Alpha', 'Beta']);
   });
 
+  it('cleans the published-path index after a reverse stage was unlinked before index cleanup', async () => {
+    const dataDir = tempDir('tunesync-organize-reverse-index-race-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const probeA = path.join(musicRoot, 'case-probe');
+    const probeB = path.join(musicRoot, 'CASE-PROBE');
+    fs.writeFileSync(probeA, 'a');
+    fs.writeFileSync(probeB, 'b');
+    if (!fs.readdirSync(musicRoot).includes('case-probe') || !fs.readdirSync(musicRoot).includes('CASE-PROBE')) return;
+
+    const sourcePath = path.join(musicRoot, 'song.flac');
+    const targetPath = path.join(musicRoot, 'Song.flac');
+    const audioBytes = taggedFlac('Song');
+    const blockerBytes = Buffer.from('unrelated original-path file');
+    fs.writeFileSync(sourcePath, audioBytes);
+    fs.unlinkSync(probeA);
+    fs.unlinkSync(probeB);
+    let restoreStarted = false;
+    let injected = false;
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      unlinkSync: (filePath) => {
+        if (restoreStarted && !injected && path.resolve(String(filePath)) === targetPath) {
+          fs.unlinkSync(filePath);
+          fs.writeFileSync(sourcePath, blockerBytes);
+          injected = true;
+          throw Object.assign(new Error('interrupted after reverse stage unlink'), { code: 'EIO' });
+        }
+        fs.unlinkSync(filePath);
+      },
+    };
+    const bundle = await buildServer({ dataDir, fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<Title>' };
+    const preview = await previewOrganize(bundle, options);
+    const mutation = await executeReadyItems(bundle, preview, options);
+    restoreStarted = true;
+
+    const firstRestore = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(firstRestore.statusCode).toBe(200);
+    expect(fs.readFileSync(sourcePath)).toEqual(blockerBytes);
+    const reverseStage = fs.readdirSync(musicRoot).find((name) => name.startsWith('.tunesync.stage.'));
+    expect(reverseStage).toBeDefined();
+    const indexedBeforeRetry = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folderId}/tracks` });
+    expect(indexedBeforeRetry.json().tracks).toHaveLength(1);
+
+    fs.unlinkSync(sourcePath);
+    const retry = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(retry.statusCode).toBe(200);
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    expect(fs.existsSync(targetPath)).toBe(false);
+    expect(fs.existsSync(path.join(musicRoot, reverseStage!))).toBe(false);
+    const indexedAfterRetry = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folderId}/tracks` });
+    expect(indexedAfterRetry.json().tracks).toHaveLength(1);
+    expect(indexedAfterRetry.json().tracks[0].title).toBe('Song');
+  });
+
   it('keeps operation history readable when one target parent becomes a file', async () => {
     const dataDir = tempDir('tunesync-organize-parent-replaced-');
     const sourceRoot = path.join(dataDir, 'music');
@@ -982,8 +1100,10 @@ describe('local folder organize HTTP API', () => {
     const secondSource = path.join(sourceRoot, 'second');
     fs.mkdirSync(firstSource, { recursive: true });
     fs.mkdirSync(secondSource, { recursive: true });
-    fs.writeFileSync(path.join(firstSource, 'one.flac'), taggedFlac('One', { ALBUM: 'First' }));
-    fs.writeFileSync(path.join(secondSource, 'two.flac'), taggedFlac('Two', { ALBUM: 'Second' }));
+    const firstAudio = taggedFlac('One', { ALBUM: 'First' });
+    const secondAudio = taggedFlac('Two', { ALBUM: 'Second' });
+    fs.writeFileSync(path.join(firstSource, 'one.flac'), firstAudio);
+    fs.writeFileSync(path.join(secondSource, 'two.flac'), secondAudio);
     const bundle = await buildServer({ dataDir });
     bundles.push(bundle);
     const firstFolderId = await registerFolder(bundle, firstSource);
@@ -1006,6 +1126,11 @@ describe('local folder organize HTTP API', () => {
     expect(history.statusCode).toBe(200);
     expect(history.json().items.find((item: { targetPath: string }) => item.targetPath === firstTarget).restoreAvailable).toBe(false);
     expect(history.json().items.find((item: { targetPath: string }) => item.targetPath.endsWith('Second/Two.flac')).restoreAvailable).toBe(true);
+    const restore = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(restore.statusCode).toBe(200);
+    expect(fs.existsSync(path.join(firstSource, 'one.flac'))).toBe(false);
+    expect(fs.readFileSync(path.join(secondSource, 'two.flac'))).toEqual(secondAudio);
+    expect(restore.json().batch.warnings).toContain('The organized track is missing or changed; it was not restored.');
   });
 
   it('does not restore a replaced published target and disables history recovery for it', async () => {

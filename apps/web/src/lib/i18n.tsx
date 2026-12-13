@@ -1200,19 +1200,19 @@ export function localizeAlertMessage(
         text = text.replaceAll(english, EXACT_ALERT_TRANSLATIONS_ZH[english]!);
       }
     }
-    text = text
-      .replace(/Sidecar transfer did not complete [(]([^)]+)[)]: ([^]*?)(?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
-        '伴随文件移动未完成（$1）：$2')
-      .replace(/Sidecar transfer failed: ([^]*?) [(]([^)]+)[)][.](?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
-        '伴随文件移动失败：$1（$2）。');
+    text = text.replace(
+      /Sidecar transfer did not complete [(]([^)]+)[)]: ([^]*?)(?=; Sidecar transfer (?:did not complete [(]|failed:)|$)|Sidecar transfer failed: ([^]*?) [(]([A-Z0-9_-]+)[)][.](?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
+      (_match, transferCode: string | undefined, transferPath: string | undefined, failurePath: string | undefined, failureCode: string | undefined) =>
+        transferCode !== undefined
+          ? `伴随文件移动未完成（${transferCode}）：${transferPath}`
+          : `伴随文件移动失败：${failurePath}（${failureCode}）。`,
+    );
     return text
       .replace(/Unsupported template variable: <([^>]+)>/g, '不支持的模板变量：<$1>')
       .replace(/Cannot inspect target directory: (.+)/g, '无法检查目标目录：$1')
       .replace(/Unable to stage (.+) safely during Restore \(([^)]+)\)\./g, '恢复时无法安全暂存 $1（$2）。')
       .replace(/Unable to stage (.+) safely \(([^)]+)\)\./g, '无法安全暂存 $1（$2）。')
       .replace(/The track move failed \(([^)]+)\)\./g, '曲目移动失败（$1）。')
-      .replace(/Sidecar transfer did not complete \(([^)]+)\): (.+)/g, '伴随文件移动未完成（$1）：$2')
-      .replace(/Sidecar transfer failed: (.+) \(([^)]+)\)\./g, '伴随文件移动失败：$1（$2）。')
       .replace(/The original Sidecar path is occupied; the file was left in place: (.+)/g, '伴随文件原路径已被占用，未移动文件：$1')
       .replace(/The Sidecar could not be restored: (.+)/g, '无法恢复伴随文件：$1')
       .replace(/Startup reconciliation preserved a staged Sidecar for Restore: (.+)/g, '启动对账已保留暂存伴随文件以便恢复：$1')
