@@ -120,6 +120,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   const localFolderService = new LocalMusicFolderService(ctx, adapters, syncService);
   const localFolderDedupService = new LocalFolderDedupService(ctx, localFolderService);
   const localFileOpsService = new LocalFileOpsService(ctx, localFolderService, options.fileSystem);
+  await localFileOpsService.reconcileInterruptedBatches();
   const smartPlaylistService = new SmartPlaylistService(
     ctx,
     adapters,

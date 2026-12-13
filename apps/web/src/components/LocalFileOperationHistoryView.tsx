@@ -38,6 +38,11 @@ const ITEM_STATUS_KEYS: Record<LocalFileOperationItemStatus, TranslationKey> = {
   PURGED: 'localFolders.history.itemStatusPurged',
 };
 
+const BATCH_KIND_KEYS: Record<LocalFileOperationBatchDto['kind'], TranslationKey> = {
+  DEDUP_QUARANTINE: 'localFolders.history.kindQuarantine',
+  ORGANIZE_RENAME: 'localFolders.history.kindOrganize',
+};
+
 const TRANSFER_MODE_KEYS: Record<LocalFileOperationTransferMode, TranslationKey> = {
   MOVE: 'localFolders.history.transferMove',
   COPY: 'localFolders.history.transferCopy',
@@ -252,11 +257,21 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                   </Pill>
                 </div>
                 <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
-                  <span>{t('localFolders.history.quarantineBatch')}</span>
+                  <span>{t(BATCH_KIND_KEYS[batch.kind])}</span>
                   <span>{t(TRANSFER_MODE_KEYS[batch.transferMode])}</span>
                   <span>{t('localFolders.history.batchCounts', { total: batch.totalItems, moved: batch.movedCount, skipped: batch.skippedCount, failed: batch.failedCount })}</span>
                 </div>
                 <div className="mt-1 text-[10.5px] text-slate-400 dark:text-zinc-500">{formatDate(batch.createdAt, isEn ? 'en-US' : 'zh-CN')}</div>
+                {batch.warnings.length > 0 && (
+                  <p className="mt-2 line-clamp-2 text-[10.5px] text-amber-700 dark:text-amber-300">
+                    {batch.warnings.slice(0, 2).map((warning, index) => (
+                      <span key={`${batch.id}-warning-${index}`}>
+                        {index > 0 && ' · '}{localizeAlertMessage(warning, isEn)}
+                      </span>
+                    ))}
+                    {batch.warnings.length > 2 && ` ${t('localFolders.history.warningCount', { count: batch.warnings.length - 2 })}`}
+                  </p>
+                )}
               </button>
             ))}
           </div>
@@ -269,6 +284,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                   <p className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-zinc-400">{visibleDetail.batch.targetRootPath}</p>
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-zinc-400">
                     {t('localFolders.history.batchDetails', {
+                      kind: t(BATCH_KIND_KEYS[visibleDetail.batch.kind]),
                       mode: t(TRANSFER_MODE_KEYS[visibleDetail.batch.transferMode]),
                       total: visibleDetail.batch.totalItems,
                       restored: visibleDetail.batch.restoredCount,

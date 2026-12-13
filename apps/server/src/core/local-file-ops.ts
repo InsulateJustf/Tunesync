@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs, { type BigIntStats, type Stats } from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type {
   LocalFileOperationBatchDto,
   LocalFileOperationDetailDto,
@@ -36,9 +36,13 @@ export type LocalFileSystemAdapter = Omit<
     | 'rmdirSync'
     | 'openSync'
     | 'closeSync'
+    | 'writeSync'
+    | 'fsyncSync'
+    | 'renameSync'
   >,
   'statSync'
   > & {
+    readSync(fd: number, buffer: Buffer, offset: number, length: number, position: number | null): number;
     statSync(path: fs.PathLike): Stats;
     statBigintSync(path: fs.PathLike): BigIntStats;
     lstatBigintSync(path: fs.PathLike): BigIntStats;
@@ -115,6 +119,11 @@ function sameFileIdentity(left: BigIntStats, right: BigIntStats): boolean {
 function sameCreatedLink(left: BigIntStats, right: BigIntStats): boolean {
   return sameFileIdentity(left, right) && left.ctimeNs === right.ctimeNs;
 }
+
+type MoveNoReplaceResult = 'MOVED' | 'EXISTS' | 'CHANGED' | 'SOURCE_DRIFT';
+
+const HARDLINK_FALLBACK_WARNING = '文件系统不支持硬链接移动，已使用重命名降级方式。';
+const INTERRUPTED_RECONCILE_WARNING = '服务启动时已按磁盘状态对账；未自动续跑此批次。';
 
 export class LocalFileOpsService {
   private readonly fs: LocalFileSystemAdapter;
@@ -291,7 +300,9 @@ export class LocalFileOpsService {
     sourcePath: string,
     targetPath: string,
     expectedSource?: Stat,
-  ): 'MOVED' | 'EXISTS' | 'CHANGED' {
+    onFallback?: () => void,
+    allowCrossDeviceCopy = true,
+  ): MoveNoReplaceResult {
     let sourceIdentity: BigIntStats;
     try {
       sourceIdentity = this.fs.lstatBigintSync(sourcePath);
@@ -302,7 +313,38 @@ export class LocalFileOpsService {
     try {
       this.fs.linkSync(sourcePath, targetPath);
     } catch (error) {
-      if (errorCode(error) === 'EEXIST') return 'EXISTS';
+      const code = errorCode(error);
+      if (code === 'EEXIST') return 'EXISTS';
+      if (code === 'EXDEV') {
+        if (!allowCrossDeviceCopy) throw error;
+        return this.moveAcrossDevices(sourcePath, targetPath, expectedSource, sourceIdentity);
+      }
+      if (code === 'EPERM' || code === 'ENOTSUP' || code === 'EACCES') {
+        if (pathStat(this.fs, targetPath)) return 'EXISTS';
+        if (expectedSource) {
+          const currentSource = pathStat(this.fs, sourcePath);
+          let currentIdentity: BigIntStats;
+          try {
+            currentIdentity = this.fs.lstatBigintSync(sourcePath);
+          } catch {
+            return 'CHANGED';
+          }
+          if (
+            !currentSource ||
+            currentSource.size !== expectedSource.size ||
+            currentSource.mtimeMs !== expectedSource.mtimeMs ||
+            !sameFileIdentity(sourceIdentity, currentIdentity)
+          ) return 'CHANGED';
+        }
+        try {
+          this.fs.renameSync(sourcePath, targetPath);
+        } catch (renameError) {
+          if (errorCode(renameError) === 'EEXIST') return 'EXISTS';
+          throw renameError;
+        }
+        onFallback?.();
+        return 'MOVED';
+      }
       throw error;
     }
 
@@ -359,6 +401,149 @@ export class LocalFileOpsService {
       throw error;
     }
     return 'MOVED';
+  }
+
+  private hashFile(filePath: string): string {
+    const descriptor = this.fs.openSync(filePath, 'r');
+    const hash = crypto.createHash('sha256');
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    try {
+      while (true) {
+        const bytesRead = this.fs.readSync(descriptor, buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+      return hash.digest('hex');
+    } finally {
+      this.fs.closeSync(descriptor);
+    }
+  }
+
+  private syncDirectory(directoryPath: string): void {
+    let descriptor: number | undefined;
+    try {
+      descriptor = this.fs.openSync(directoryPath, 'r');
+      this.fs.fsyncSync(descriptor);
+    } catch {
+      // Directory fsync is best-effort across filesystems and platforms.
+    } finally {
+      if (descriptor !== undefined) {
+        try {
+          this.fs.closeSync(descriptor);
+        } catch {
+          // The directory has already been synced or rejected by the platform.
+        }
+      }
+    }
+  }
+
+  private moveAcrossDevices(
+    sourcePath: string,
+    targetPath: string,
+    expectedSource: Stat | undefined,
+    originalIdentity: BigIntStats,
+  ): MoveNoReplaceResult {
+    const initialSource = pathStat(this.fs, sourcePath);
+    if (!initialSource?.isFile()) return 'CHANGED';
+    const expected = expectedSource ?? initialSource;
+    if (initialSource.size !== expected.size || initialSource.mtimeMs !== expected.mtimeMs) return 'CHANGED';
+    if (pathStat(this.fs, targetPath)) return 'EXISTS';
+
+    const temporaryPath = path.join(
+      path.dirname(targetPath),
+      `.tunesync.tmp.${crypto.randomBytes(8).toString('hex')}`,
+    );
+    let sourceDescriptor: number | undefined;
+    let temporaryDescriptor: number | undefined;
+    let temporaryExists = false;
+    try {
+      sourceDescriptor = this.fs.openSync(sourcePath, 'r');
+      temporaryDescriptor = this.fs.openSync(temporaryPath, 'wx', 0o600);
+      temporaryExists = true;
+      const sourceHash = crypto.createHash('sha256');
+      const sourceBuffer = Buffer.allocUnsafe(256 * 1024);
+      let copiedBytes = 0;
+      while (true) {
+        const bytesRead = this.fs.readSync(sourceDescriptor, sourceBuffer, 0, sourceBuffer.length, null);
+        if (bytesRead === 0) break;
+        sourceHash.update(sourceBuffer.subarray(0, bytesRead));
+        let written = 0;
+        while (written < bytesRead) {
+          const bytesWritten = this.fs.writeSync(
+            temporaryDescriptor,
+            sourceBuffer,
+            written,
+            bytesRead - written,
+            null,
+          );
+          if (bytesWritten <= 0) throw new Error('No bytes were written to the cross-device temporary file');
+          written += bytesWritten;
+        }
+        copiedBytes += bytesRead;
+      }
+      this.fs.fsyncSync(temporaryDescriptor);
+      this.fs.closeSync(temporaryDescriptor);
+      temporaryDescriptor = undefined;
+      this.fs.closeSync(sourceDescriptor);
+      sourceDescriptor = undefined;
+
+      const temporaryStat = this.fs.statSync(temporaryPath);
+      const temporaryHash = this.hashFile(temporaryPath);
+      const sourceDigest = sourceHash.digest('hex');
+      if (copiedBytes !== initialSource.size || temporaryStat.size !== copiedBytes || temporaryHash !== sourceDigest) {
+        throw new Error('Cross-device copy verification failed');
+      }
+
+      try {
+        this.fs.linkSync(temporaryPath, targetPath);
+      } catch (error) {
+        if (errorCode(error) === 'EEXIST') return 'EXISTS';
+        throw error;
+      }
+      this.fs.unlinkSync(temporaryPath);
+      temporaryExists = false;
+      this.syncDirectory(path.dirname(targetPath));
+
+      let sourceAfter: Stat | null;
+      let identityAfter: BigIntStats;
+      try {
+        sourceAfter = pathStat(this.fs, sourcePath);
+        identityAfter = this.fs.lstatBigintSync(sourcePath);
+      } catch {
+        return 'SOURCE_DRIFT';
+      }
+      if (
+        !sourceAfter ||
+        sourceAfter.size !== expected.size ||
+        sourceAfter.mtimeMs !== expected.mtimeMs ||
+        !sameFileIdentity(originalIdentity, identityAfter)
+      ) return 'SOURCE_DRIFT';
+
+      this.fs.unlinkSync(sourcePath);
+      return 'MOVED';
+    } finally {
+      if (temporaryDescriptor !== undefined) {
+        try {
+          this.fs.closeSync(temporaryDescriptor);
+        } catch {
+          // Preserve the original transfer error.
+        }
+      }
+      if (sourceDescriptor !== undefined) {
+        try {
+          this.fs.closeSync(sourceDescriptor);
+        } catch {
+          // Preserve the original transfer error.
+        }
+      }
+      if (temporaryExists) {
+        try {
+          this.fs.unlinkSync(temporaryPath);
+        } catch {
+          // Reconciliation will retain or remove the orphan after checking its contents.
+        }
+      }
+    }
   }
 
   private sameStemOnFilesystem(leftPath: string, rightPath: string): boolean {
@@ -697,14 +882,32 @@ export class LocalFileOpsService {
                 aliasCandidatesByName.get(path.basename(sourcePath).toLowerCase()) ?? [],
                 folderRows,
               );
+              const sidecarPlan = sidecarSources.map((sidecarSource) => ({
+                sourcePath: sidecarSource,
+                targetPath: path.join(path.dirname(targetPath), path.relative(path.dirname(sourcePath), sidecarSource)),
+                status: 'MOVED' as const,
+              }));
               this.ensureDirectoriesWithinRoot(quarantineDir, path.dirname(targetPath));
-              const moveResult = this.moveNoReplace(sourcePath, targetPath, sourceStat);
+              const itemBeforeMove = this.ctx.db.select().from(localFileOpItems)
+                .where(eq(localFileOpItems.id, itemRow.id)).get()!;
+              this.setItem(itemBeforeMove, { sidecarsJson: JSON.stringify(sidecarPlan) });
+              sidecars = sidecarPlan.map((sidecar) => ({ ...sidecar, status: 'SKIPPED' }));
+              const moveResult = this.moveNoReplace(
+                sourcePath,
+                targetPath,
+                sourceStat,
+                () => batchWarnings.add(HARDLINK_FALLBACK_WARNING),
+                !sourceSharesKeeper,
+              );
               if (moveResult === 'EXISTS') {
                 status = 'SKIPPED';
                 message = '隔离目标已存在，未覆盖现有文件。';
               } else if (moveResult === 'CHANGED') {
                 status = 'SKIPPED';
                 message = '重复文件在隔离落位时发生变化，已跳过隔离。';
+              } else if (moveResult === 'SOURCE_DRIFT') {
+                status = 'FAILED';
+                message = '跨文件系统复制期间源文件发生变化；源文件与目标文件均已保留。';
               } else {
                 status = 'MOVED';
                 movedTrackIds.add(track.id);
@@ -715,24 +918,31 @@ export class LocalFileOpsService {
                 }
                 affectedFolderIds.add(folder.id);
                 const sidecarErrors: string[] = [];
-                for (const sidecarSource of sidecarSources) {
-                  const relativeSidecar = path.relative(path.dirname(sourcePath), sidecarSource);
-                  const sidecarTarget = path.join(path.dirname(targetPath), relativeSidecar);
+                for (let sidecarIndex = 0; sidecarIndex < sidecarPlan.length; sidecarIndex += 1) {
+                  const plannedSidecar = sidecarPlan[sidecarIndex]!;
+                  const relativeSidecar = path.relative(path.dirname(sourcePath), plannedSidecar.sourcePath);
                   try {
-                    const result = this.moveNoReplace(sidecarSource, sidecarTarget);
+                    const result = this.moveNoReplace(
+                      plannedSidecar.sourcePath,
+                      plannedSidecar.targetPath,
+                      undefined,
+                      () => batchWarnings.add(HARDLINK_FALLBACK_WARNING),
+                    );
                     if (result === 'MOVED') {
-                      sidecars.push({ sourcePath: sidecarSource, targetPath: sidecarTarget, status: 'MOVED' });
+                      sidecars[sidecarIndex] = { ...plannedSidecar, status: 'MOVED' };
                     } else if (result === 'EXISTS') {
                       sidecarErrors.push(`伴随文件目标已存在，未覆盖现有文件：${relativeSidecar}`);
+                    } else if (result === 'SOURCE_DRIFT') {
+                      sidecarErrors.push(`伴随文件跨文件系统复制期间发生变化，源文件与目标文件均已保留：${relativeSidecar}`);
                     } else {
                       sidecarErrors.push(`伴随文件在迁移时发生变化，已跳过：${relativeSidecar}`);
                     }
                   } catch (error) {
                     try {
-                      const sourceAfter = this.fs.lstatBigintSync(sidecarSource);
-                      const targetAfter = this.fs.lstatBigintSync(sidecarTarget);
+                      const sourceAfter = this.fs.lstatBigintSync(plannedSidecar.sourcePath);
+                      const targetAfter = this.fs.lstatBigintSync(plannedSidecar.targetPath);
                       if (targetAfter.isFile() && sameFileIdentity(sourceAfter, targetAfter)) {
-                        sidecars.push({ sourcePath: sidecarSource, targetPath: sidecarTarget, status: 'MOVED' });
+                        sidecars[sidecarIndex] = { ...plannedSidecar, status: 'MOVED' };
                       }
                     } catch {
                       // Preserve uncertain sidecar state for manual review.
@@ -796,6 +1006,259 @@ export class LocalFileOpsService {
     }).where(eq(localFileOpBatches.id, batchId)).run();
     return this.getOperation(batchId);
     });
+  }
+
+  private sameContent(leftPath: string, rightPath: string): boolean {
+    const left = pathStat(this.fs, leftPath);
+    const right = pathStat(this.fs, rightPath);
+    if (!left?.isFile() || !right?.isFile() || left.size !== right.size) return false;
+    const leftIdentity = this.fs.lstatBigintSync(leftPath);
+    const rightIdentity = this.fs.lstatBigintSync(rightPath);
+    return sameFileIdentity(leftIdentity, rightIdentity) || this.hashFile(leftPath) === this.hashFile(rightPath);
+  }
+
+  private cleanupInterruptedTemporaries(
+    batch: BatchRow,
+    items: ItemRow[],
+    warnings: Set<string>,
+  ): void {
+    const counterpartPaths = new Set(items.flatMap((item) => [
+      item.sourcePath,
+      item.targetPath,
+      ...parseSidecars(item.sidecarsJson).flatMap((sidecar) => [sidecar.sourcePath, sidecar.targetPath]),
+    ]).map((filePath) => path.resolve(filePath)));
+    const directories = new Map<string, boolean>();
+    if (batch.targetRootPath) directories.set(path.resolve(batch.targetRootPath), true);
+    for (const item of items) {
+      directories.set(path.dirname(path.resolve(item.sourcePath)), false);
+      directories.set(path.dirname(path.resolve(item.targetPath)), false);
+      for (const sidecar of parseSidecars(item.sidecarsJson)) {
+        directories.set(path.dirname(path.resolve(sidecar.sourcePath)), false);
+        directories.set(path.dirname(path.resolve(sidecar.targetPath)), false);
+      }
+    }
+
+    const queue = [...directories];
+    const visited = new Set<string>();
+    while (queue.length > 0) {
+      const [directoryPath, recursive] = queue.shift()!;
+      if (visited.has(directoryPath)) continue;
+      visited.add(directoryPath);
+      let directoryStat: Stat | null;
+      try {
+        directoryStat = pathStat(this.fs, directoryPath);
+        if (!directoryStat?.isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      let names: string[];
+      try {
+        names = this.fs.readdirSync(directoryPath);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        const entryPath = path.join(directoryPath, name);
+        let entryStat: Stat | null;
+        try {
+          entryStat = pathStat(this.fs, entryPath);
+        } catch {
+          continue;
+        }
+        if (!entryStat) continue;
+        if (entryStat.isDirectory() && recursive) {
+          queue.push([entryPath, true]);
+          continue;
+        }
+        if (!name.startsWith('.tunesync.tmp.') && !name.startsWith('.tunesync.stage.')) continue;
+        let safeToRemove = false;
+        if (entryStat.isFile()) {
+          for (const counterpartPath of counterpartPaths) {
+            if (counterpartPath === path.resolve(entryPath)) continue;
+            try {
+              if (this.sameContent(entryPath, counterpartPath)) {
+                safeToRemove = true;
+                break;
+              }
+            } catch {
+              // An unreadable counterpart cannot prove the temporary file is redundant.
+            }
+          }
+        }
+        if (!safeToRemove) {
+          warnings.add(`启动对账无法确认临时文件已安全落位，已保留供人工核查：${name}`);
+          continue;
+        }
+        try {
+          this.fs.unlinkSync(entryPath);
+        } catch {
+          warnings.add(`启动对账无法清理已验证的临时文件：${name}`);
+        }
+      }
+    }
+  }
+
+  private reconcileSidecars(
+    batch: BatchRow,
+    item: ItemRow,
+    warnings: Set<string>,
+  ): LocalFileOperationSidecarDto[] {
+    return parseSidecars(item.sidecarsJson).map((sidecar) => {
+      if (sidecar.status !== 'MOVED') return sidecar;
+      try {
+        const source = pathStat(this.fs, sidecar.sourcePath);
+        const target = pathStat(this.fs, sidecar.targetPath);
+        if (batch.transferMode === 'MOVE') {
+          if (target?.isFile() && !source) return sidecar;
+          if (target?.isFile() && source?.isFile()) {
+            warnings.add('启动对账发现伴随文件源与目标均存在，未删除任一文件。');
+            return sidecar;
+          }
+          warnings.add(`启动对账无法验证伴随文件：${path.basename(sidecar.targetPath)}`);
+          return { ...sidecar, status: 'SKIPPED' };
+        }
+        if (!source?.isFile() || !target?.isFile()) {
+          warnings.add(`启动对账无法验证伴随文件：${path.basename(sidecar.targetPath)}`);
+          return { ...sidecar, status: 'SKIPPED' };
+        }
+        if (batch.transferMode === 'HARDLINK') {
+          const sourceIdentity = this.fs.lstatBigintSync(sidecar.sourcePath);
+          const targetIdentity = this.fs.lstatBigintSync(sidecar.targetPath);
+          if (sameFileIdentity(sourceIdentity, targetIdentity)) return sidecar;
+          warnings.add(`启动对账无法验证伴随文件：${path.basename(sidecar.targetPath)}`);
+          return { ...sidecar, status: 'SKIPPED' };
+        }
+        if (this.sameContent(sidecar.sourcePath, sidecar.targetPath)) return sidecar;
+        warnings.add(`启动对账无法验证伴随文件：${path.basename(sidecar.targetPath)}`);
+        return { ...sidecar, status: 'SKIPPED' };
+      } catch {
+        warnings.add(`启动对账无法验证伴随文件：${path.basename(sidecar.targetPath)}`);
+        return { ...sidecar, status: 'SKIPPED' };
+      }
+    });
+  }
+
+  private reconcilePendingItem(
+    batch: BatchRow,
+    item: ItemRow,
+    warnings: Set<string>,
+  ): { status: 'MOVED' | 'SKIPPED' | 'FAILED'; message: string | null } {
+    try {
+      const source = pathStat(this.fs, item.sourcePath);
+      const target = pathStat(this.fs, item.targetPath);
+      if (batch.transferMode === 'MOVE') {
+        if (!source && target?.isFile()) return { status: 'MOVED', message: null };
+        if (source?.isFile() && !target) return { status: 'SKIPPED', message: null };
+        if (source && target) {
+          const message = '启动对账发现源文件与目标文件同时存在，未删除任一文件。';
+          warnings.add(message);
+          return { status: 'FAILED', message };
+        }
+        const message = '启动对账未找到源文件或目标文件，需人工核查。';
+        warnings.add(message);
+        return { status: 'FAILED', message };
+      }
+      if (!target) return { status: 'SKIPPED', message: null };
+      if (!target.isFile()) {
+        const message = '启动对账无法验证目标文件，已保留供人工核查。';
+        warnings.add(message);
+        return { status: 'FAILED', message };
+      }
+      if (target.size !== item.fileSizeBytes) {
+        const message = '启动对账发现目标文件大小不匹配，已保留供人工核查。';
+        warnings.add(message);
+        return { status: 'FAILED', message };
+      }
+      if (batch.transferMode === 'HARDLINK') {
+        const identity = this.fs.lstatBigintSync(item.targetPath);
+        const inodeKey = `${identity.dev}:${identity.ino}`;
+        if (item.inodeKey && inodeKey === item.inodeKey) return { status: 'MOVED', message: null };
+        const message = '启动对账无法验证目标硬链接身份，已保留供人工核查。';
+        warnings.add(message);
+        return { status: 'FAILED', message };
+      }
+      if (item.contentSha256 && this.hashFile(item.targetPath) === item.contentSha256.toLowerCase()) {
+        return { status: 'MOVED', message: null };
+      }
+      const message = '启动对账无法验证目标文件的 SHA-256，已保留供人工核查。';
+      warnings.add(message);
+      return { status: 'FAILED', message };
+    } catch (error) {
+      const message = `启动对账读取文件失败（${errorCode(error) ?? 'UNKNOWN'}），已保留供人工核查。`;
+      warnings.add(message);
+      return { status: 'FAILED', message };
+    }
+  }
+
+  private removeMovedSourceFromIndex(item: ItemRow, folders: Map<string, FolderRow>, affectedFolderIds: Set<string>): void {
+    if (!item.folderId) return;
+    const folder = folders.get(item.folderId);
+    if (!folder) return;
+    const relativePath = path.relative(path.resolve(folder.folderPath), path.resolve(item.sourcePath));
+    if (!relativePath || relativePath === '..' || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) return;
+    this.ctx.db.delete(localMusicTracks).where(and(
+      eq(localMusicTracks.folderId, folder.id),
+      eq(localMusicTracks.relativePath, relativePath),
+    )).run();
+    affectedFolderIds.add(folder.id);
+  }
+
+  async reconcileInterruptedBatches(): Promise<void> {
+    const batches = this.ctx.db.select().from(localFileOpBatches)
+      .where(eq(localFileOpBatches.status, 'RUNNING')).all();
+    const folders = this.getFolderRows();
+    for (const batch of batches) {
+      const items = this.findItems(batch.id);
+      const warnings = new Set(parseJson<string[]>(batch.warningsJson, []));
+      const affectedFolderIds = new Set<string>();
+      const pathsToRefresh: string[] = [];
+      warnings.add(INTERRUPTED_RECONCILE_WARNING);
+
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index]!;
+        let status = item.status as ItemRow['status'];
+        let errorMessage = item.errorMessage;
+        let sidecars = parseSidecars(item.sidecarsJson);
+        if (item.status === 'PENDING') {
+          const result = this.reconcilePendingItem(batch, item, warnings);
+          status = result.status;
+          errorMessage = result.message;
+          sidecars = this.reconcileSidecars(batch, item, warnings);
+          this.setItem(item, {
+            status,
+            errorMessage,
+            sidecarsJson: JSON.stringify(sidecars),
+          });
+        }
+        if (status === 'MOVED') {
+          if (batch.transferMode === 'MOVE') this.removeMovedSourceFromIndex(item, folders, affectedFolderIds);
+          if (batch.kind === 'ORGANIZE_RENAME') pathsToRefresh.push(item.targetPath);
+        }
+        if ((index + 1) % 20 === 0) await setImmediate();
+      }
+
+      this.cleanupInterruptedTemporaries(batch, items, warnings);
+      if (pathsToRefresh.length > 0) {
+        try {
+          await this.localFolders.refreshTracksAtPaths(pathsToRefresh, (target) => this.fs.statBigintSync(target));
+        } catch (error) {
+          warnings.add(`启动对账后的目标目录索引刷新失败：${operationFailureMessage(error)}`);
+        }
+      }
+      this.refreshFolderStats(affectedFolderIds);
+      const reconciledItems = this.findItems(batch.id);
+      const movedCount = reconciledItems.filter((item) => item.status === 'MOVED').length;
+      const skippedCount = reconciledItems.filter((item) => item.status === 'SKIPPED').length;
+      const failedCount = reconciledItems.filter((item) => item.status === 'FAILED').length;
+      this.ctx.db.update(localFileOpBatches).set({
+        status: 'INTERRUPTED',
+        movedCount,
+        skippedCount,
+        failedCount,
+        warningsJson: JSON.stringify([...warnings]),
+        finishedAt: Date.now(),
+      }).where(eq(localFileOpBatches.id, batch.id)).run();
+    }
   }
 
   listOperations(limit = 50): LocalFileOperationListDto {
@@ -868,7 +1331,12 @@ export class LocalFileOpsService {
             audioOutcome = 'SKIPPED';
             audioMessage = '隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。';
           } else {
-            const audioMove = this.moveNoReplace(row.targetPath, row.sourcePath);
+            const audioMove = this.moveNoReplace(
+              row.targetPath,
+              row.sourcePath,
+              undefined,
+              () => warnings.add(HARDLINK_FALLBACK_WARNING),
+            );
             if (audioMove === 'MOVED') {
               audioOutcome = 'RESTORED';
               restoredCount += 1;
@@ -877,7 +1345,9 @@ export class LocalFileOpsService {
               audioConflict = true;
               audioMessage = audioMove === 'EXISTS'
                 ? '原始路径已有新文件，未覆盖。'
-                : '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。';
+                : audioMove === 'SOURCE_DRIFT'
+                  ? '跨文件系统恢复期间源文件发生变化；隔离文件与恢复目标均已保留。'
+                  : '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。';
             }
           }
         }
@@ -894,11 +1364,18 @@ export class LocalFileOpsService {
                 sidecarErrors.push(`隔离伴随文件已缺失：${path.basename(sidecar.sourcePath)}`);
                 continue;
               }
-              const result = this.moveNoReplace(sidecar.targetPath, sidecar.sourcePath);
+              const result = this.moveNoReplace(
+                sidecar.targetPath,
+                sidecar.sourcePath,
+                undefined,
+                () => warnings.add(HARDLINK_FALLBACK_WARNING),
+              );
               if (result === 'MOVED') {
                 updatedSidecars[index] = { ...sidecar, status: 'RESTORED' };
               } else if (result === 'EXISTS') {
                 sidecarErrors.push(`伴随文件恢复目标已存在，未覆盖：${path.basename(sidecar.sourcePath)}`);
+              } else if (result === 'SOURCE_DRIFT') {
+                sidecarErrors.push(`伴随文件跨文件系统恢复期间发生变化，隔离文件与恢复目标均已保留：${path.basename(sidecar.sourcePath)}`);
               } else {
                 sidecarErrors.push(`伴随文件在恢复时发生变化，已跳过：${path.basename(sidecar.sourcePath)}`);
               }
