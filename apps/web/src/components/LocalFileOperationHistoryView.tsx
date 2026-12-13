@@ -143,9 +143,8 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
     result: LocalFileOperationMutationDto,
     generation: number,
   ): Promise<boolean> => {
-    if (!mountedRef.current) return false;
     onFoldersChanged();
-    if (generation !== requestGeneration.current || selectedBatchIdRef.current !== result.batch.id) return false;
+    if (!mountedRef.current || generation !== requestGeneration.current || selectedBatchIdRef.current !== result.batch.id) return false;
     setPendingPurge(null);
     setDetail(result);
     await loadBatches(result.batch.id);
@@ -153,9 +152,8 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
   };
 
   const refreshAfterMutationError = async (batchId: string, generation: number, error: unknown) => {
-    if (!mountedRef.current) return;
     onFoldersChanged();
-    if (generation !== requestGeneration.current || selectedBatchIdRef.current !== batchId) return;
+    if (!mountedRef.current || generation !== requestGeneration.current || selectedBatchIdRef.current !== batchId) return;
     setPendingPurge(null);
     onNotify(error instanceof Error ? error.message : String(error), true);
     await loadBatches(batchId);
