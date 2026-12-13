@@ -41,8 +41,9 @@ export type LocalFileSystemAdapter = Omit<
     | 'fsyncSync'
     | 'renameSync'
   >,
-  'statSync'
+  'statSync' | 'readdirSync'
   > & {
+    readdirSync(path: fs.PathLike): string[];
     readSync(fd: number, buffer: Buffer, offset: number, length: number, position: number | null): number;
     statSync(path: fs.PathLike): Stats;
     statBigintSync(path: fs.PathLike): BigIntStats;
