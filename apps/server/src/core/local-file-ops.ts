@@ -109,6 +109,7 @@ type MoveOptions = {
   onTemporaryOwned?: (ownership: TemporaryFileOwnership) => void;
   onTemporaryRemoved?: (temporaryPath: string) => void;
   allowCrossDeviceCopy?: boolean;
+  expectedSourceIdentity?: string;
 };
 
 function parseSidecars(value: string): StoredSidecar[] {
@@ -389,6 +390,7 @@ export class LocalFileOpsService {
       if (errorCode(error) === 'ENOENT') return 'CHANGED';
       throw error;
     }
+    if (options.expectedSourceIdentity && !hasIdentity(options.expectedSourceIdentity, sourceIdentity)) return 'CHANGED';
     try {
       this.fs.linkSync(sourcePath, targetPath);
     } catch (error) {
@@ -2196,18 +2198,38 @@ export class LocalFileOpsService {
 
     const persistFallbackWarning = () => this.persistBatchWarning(batch.id, warnings, HARDLINK_FALLBACK_WARNING);
     const stagePair = (unit: OrganizeMoveUnit, pair: OrganizePathPair): void => {
+      const currentRow = this.ctx.db.select().from(localFileOpItems)
+        .where(eq(localFileOpItems.id, unit.row.id)).get()!;
+      const sidecar = pair.sidecar
+        ? parseSidecars(currentRow.sidecarsJson).find((entry) => entry.sourcePath === pair.sidecar!.sourcePath)
+        : undefined;
+      const forwardPair: OrganizePathPair = pair.sidecar
+        ? { sourcePath: sidecar?.sourcePath ?? pair.sidecar.sourcePath, targetPath: sidecar?.targetPath ?? pair.sidecar.targetPath, sidecar }
+        : { sourcePath: currentRow.sourcePath, targetPath: currentRow.targetPath };
+      const ownedStagePath = this.stagedPathFor(currentRow, forwardPair);
+      const stageOwnership = ownedStagePath && path.resolve(ownedStagePath) === path.resolve(pair.sourcePath)
+        ? parseTemporaryFiles(currentRow.temporaryFilesJson).find((entry) => path.resolve(entry.path) === path.resolve(ownedStagePath))
+        : undefined;
+      const expectedIdentity = stageOwnership
+        ? `${stageOwnership.device}:${stageOwnership.inode}`
+        : pair.sidecar ? sidecar?.targetIdentity : currentRow.targetInodeKey;
       let sourceStat: Stat | null;
       let sourceIdentity: BigIntStats;
       try {
         sourceStat = this.readableFile(pair.sourcePath);
         if (!sourceStat) return;
         sourceIdentity = this.fs.lstatBigintSync(pair.sourcePath);
+        if (!expectedIdentity || !hasIdentity(expectedIdentity, sourceIdentity)) {
+          this.persistBatchWarning(batch.id, warnings, `Unable to stage ${path.basename(pair.sourcePath)} safely during Restore (CHANGED).`);
+          return;
+        }
       } catch {
         return;
       }
       try {
         const stagePath = this.stagePathFor(pair.sourcePath);
         const result = this.moveNoReplace(pair.sourcePath, stagePath, sourceStat, {
+          expectedSourceIdentity: expectedIdentity,
           onFallback: persistFallbackWarning,
           onPublished: (identity) => this.rememberOrganizeStage(
             unit.row.id,
