@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
+import fs, { type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
@@ -121,13 +121,16 @@ function getDirectoryPathLocations(candidate: string): DirectoryPathLocation[] {
   return locations;
 }
 
-async function getDirectoryPathLocationsAsync(candidate: string): Promise<DirectoryPathLocation[]> {
+async function getDirectoryPathLocationsAsync(
+  candidate: string,
+  statReader: (target: string) => Promise<BigIntStats> = (target) => fs.promises.stat(target, { bigint: true }),
+): Promise<DirectoryPathLocation[]> {
   const target = path.resolve(candidate);
   const locations: DirectoryPathLocation[] = [];
   let current = target;
   while (true) {
     try {
-      const stat = await fs.promises.stat(current, { bigint: true });
+      const stat = await statReader(current);
       if (stat.isDirectory()) {
         locations.push({ dev: stat.dev, ino: stat.ino, suffix: path.relative(current, target) });
       }
@@ -140,6 +143,25 @@ async function getDirectoryPathLocationsAsync(candidate: string): Promise<Direct
     current = parent;
   }
   return locations;
+}
+
+function relativePathWithinLocations(
+  parent: DirectoryPathLocation[],
+  candidate: DirectoryPathLocation[],
+): string | null {
+  if (!pathLocationIsWithin(parent, candidate)) return null;
+  for (const parentLocation of parent) {
+    for (const candidateLocation of candidate) {
+      if (parentLocation.dev !== candidateLocation.dev || parentLocation.ino !== candidateLocation.ino) continue;
+      const relativePath = path.relative(parentLocation.suffix || '.', candidateLocation.suffix || '.');
+      if (
+        relativePath && relativePath !== '..' &&
+        !relativePath.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relativePath)
+      ) return relativePath;
+    }
+  }
+  return null;
 }
 
 function pathLocationIsWithin(parent: DirectoryPathLocation[], candidate: DirectoryPathLocation[]): boolean {
@@ -796,23 +818,36 @@ export class LocalMusicFolderService {
     };
   }
 
-  async refreshTracksAtPaths(filePaths: string[]): Promise<void> {
+  async refreshTracksAtPaths(
+    filePaths: string[],
+    statBigintSync?: (target: string) => BigIntStats,
+  ): Promise<void> {
     const folders = this.ctx.db.select().from(localMusicFolders).all();
+    const statReader = statBigintSync ? async (target: string) => statBigintSync(target) : undefined;
+    const locationsByFolder = new Map<string, DirectoryPathLocation[]>();
+    for (const folder of folders) {
+      try {
+        locationsByFolder.set(
+          folder.id,
+          await getDirectoryPathLocationsAsync(folder.folderPath, statReader),
+        );
+      } catch {
+        locationsByFolder.set(folder.id, []);
+      }
+    }
     const refreshedFolderIds = new Set<string>();
     let visitedPaths = 0;
     for (const filePath of new Set(filePaths)) {
       const realFilePath = await fs.promises.realpath(filePath);
       const fileStat = await fs.promises.stat(realFilePath);
       if (!fileStat.isFile()) continue;
+      const fileLocations = await getDirectoryPathLocationsAsync(realFilePath, statReader);
       for (const folder of folders) {
-        let realRoot: string;
-        try {
-          realRoot = await fs.promises.realpath(folder.folderPath);
-        } catch {
-          continue;
-        }
-        if (!isWithinPath(realRoot, realFilePath)) continue;
-        const relativePath = path.relative(realRoot, realFilePath);
+        const relativePath = relativePathWithinLocations(
+          locationsByFolder.get(folder.id) ?? [],
+          fileLocations,
+        );
+        if (!relativePath) continue;
         const previous = this.ctx.db.select().from(localMusicTracks).where(and(
           eq(localMusicTracks.folderId, folder.id),
           eq(localMusicTracks.relativePath, relativePath),

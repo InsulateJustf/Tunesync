@@ -65,7 +65,7 @@ function canRestore(item: LocalFileOperationItemDto): boolean {
 
 function canPurge(item: LocalFileOperationItemDto): boolean {
   return item.status === 'MOVED' || (
-    (item.status === 'RESTORED' || item.status === 'SKIPPED' || item.status === 'FAILED') && hasPendingSidecars(item)
+    (item.status === 'RESTORED' || item.status === 'SKIPPED' || item.status === 'FAILED' || item.status === 'PURGED') && hasPendingSidecars(item)
   );
 }
 
@@ -139,11 +139,26 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
     };
   }, []);
 
-  const updateFromMutation = async (result: LocalFileOperationMutationDto) => {
-    if (selectedBatchIdRef.current !== result.batch.id || !mountedRef.current) return;
-    setDetail(result);
+  const updateFromMutation = async (
+    result: LocalFileOperationMutationDto,
+    generation: number,
+  ): Promise<boolean> => {
+    if (!mountedRef.current) return false;
     onFoldersChanged();
+    if (generation !== requestGeneration.current || selectedBatchIdRef.current !== result.batch.id) return false;
+    setPendingPurge(null);
+    setDetail(result);
     await loadBatches(result.batch.id);
+    return mountedRef.current && selectedBatchIdRef.current === result.batch.id;
+  };
+
+  const refreshAfterMutationError = async (batchId: string, generation: number, error: unknown) => {
+    if (!mountedRef.current) return;
+    onFoldersChanged();
+    if (generation !== requestGeneration.current || selectedBatchIdRef.current !== batchId) return;
+    setPendingPurge(null);
+    onNotify(error instanceof Error ? error.message : String(error), true);
+    await loadBatches(batchId);
   };
 
   const handleRestore = async (batchId: string, itemId?: string) => {
@@ -151,13 +166,10 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
     setBusy(true);
     try {
       const result = await api.restoreLocalFolderOperation(batchId, itemId ? [itemId] : undefined);
-      if (!mountedRef.current || generation !== requestGeneration.current || selectedBatchIdRef.current !== batchId) return;
-      await updateFromMutation(result);
-      onNotify(t('localFolders.history.restoreFinished', { count: result.batch.restoredCount }));
+      const isCurrent = await updateFromMutation(result, generation);
+      if (isCurrent) onNotify(t('localFolders.history.restoreFinished', { count: result.batch.restoredCount }));
     } catch (error) {
-      if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === batchId) {
-        onNotify(error instanceof Error ? error.message : String(error), true);
-      }
+      await refreshAfterMutationError(batchId, generation, error);
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -173,14 +185,10 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
         confirm: true,
         ...(target.itemId ? { itemIds: [target.itemId] } : {}),
       });
-      if (!mountedRef.current || generation !== requestGeneration.current || selectedBatchIdRef.current !== target.batchId) return;
-      setPendingPurge(null);
-      await updateFromMutation(result);
-      onNotify(t('localFolders.history.purgeFinished', { count: result.batch.purgedCount }));
+      const isCurrent = await updateFromMutation(result, generation);
+      if (isCurrent) onNotify(t('localFolders.history.purgeFinished', { count: result.batch.purgedCount }));
     } catch (error) {
-      if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === target.batchId) {
-        onNotify(error instanceof Error ? error.message : String(error), true);
-      }
+      await refreshAfterMutationError(target.batchId, generation, error);
     } finally {
       if (mountedRef.current) setBusy(false);
     }

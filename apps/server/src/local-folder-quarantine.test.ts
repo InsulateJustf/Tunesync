@@ -117,6 +117,7 @@ async function createMultipleDuplicateFixture(options: {
   quarantineRoot?: string;
   nestedRoot?: string;
   nestedRootAlias?: boolean;
+  aliasFolderRoot?: string;
   fileSystem?: Partial<LocalFileSystemAdapter>;
 }) {
   const dataDir = tempDir('tunesync-quarantine-multiple-data-');
@@ -145,6 +146,14 @@ async function createMultipleDuplicateFixture(options: {
   });
   const keeperFolderId = keeperCreate.json().folder.id as string;
   const duplicateFolderId = duplicateCreate.json().folder.id as string;
+  let aliasFolderId: string | null = null;
+  if (options.aliasFolderRoot) {
+    const aliasCreate = await bundle.app.inject({
+      method: 'POST', url: '/api/local-folders',
+      payload: { name: 'Mounted alias', folderPath: options.aliasFolderRoot, scanImmediately: false },
+    });
+    aliasFolderId = aliasCreate.json().folder.id as string;
+  }
   let nestedFolderId: string | null = null;
   if (options.nestedRoot) {
     const nestedRootPath = path.join(duplicateRoot, options.nestedRoot);
@@ -178,6 +187,7 @@ async function createMultipleDuplicateFixture(options: {
     keeperPath,
     keeperFolderId,
     duplicateFolderId,
+    aliasFolderId,
     nestedFolderId,
     keeper,
     duplicates,
@@ -562,6 +572,34 @@ describe('local folder quarantine HTTP API', () => {
       });
       expect(detail.statusCode, detail.body).toBe(200);
       expect(detail.json().items[0].status).toBe('RESTORED');
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('does not restore sidecars beside replacement audio after a restore conflict', async () => {
+    const fixture = await createQuarantineFixture();
+    const lyricPath = path.join(fixture.duplicateAlbum, 'signal.lrc');
+    fs.writeFileSync(lyricPath, 'original lyric');
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      const item = quarantine.json().items[0];
+      fs.writeFileSync(fixture.duplicatePath, 'replacement audio');
+      const restore = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/restore`,
+        payload: { itemIds: [item.id] },
+      });
+      expect(restore.statusCode, restore.body).toBe(200);
+      expect(restore.json().items[0]).toMatchObject({
+        status: 'MOVED',
+        errorMessage: expect.stringContaining('原始路径已有新文件'),
+        sidecars: [{ status: 'MOVED' }],
+      });
+      expect(fs.readFileSync(fixture.duplicatePath, 'utf8')).toBe('replacement audio');
+      expect(fs.existsSync(lyricPath)).toBe(false);
+      expect(fs.existsSync(item.sidecars[0].targetPath)).toBe(true);
     } finally {
       await fixture.bundle.app.close();
     }
@@ -1014,6 +1052,37 @@ describe('local folder quarantine HTTP API', () => {
     }
   });
 
+  it('preflights all selected sidecars before deleting any quarantine audio', async () => {
+    const fixture = await createQuarantineFixture();
+    const lyricPath = path.join(fixture.duplicateAlbum, 'signal.lrc');
+    const outsidePath = path.join(tempDir('tunesync-quarantine-preflight-outside-'), 'keep.txt');
+    fs.writeFileSync(lyricPath, 'lyric');
+    fs.writeFileSync(outsidePath, 'outside sentinel');
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      const item = quarantine.json().items[0];
+      fs.unlinkSync(item.sidecars[0].targetPath);
+      fs.symlinkSync(outsidePath, item.sidecars[0].targetPath);
+      const purge = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(purge.statusCode).toBe(400);
+      expect(fs.existsSync(item.targetPath)).toBe(true);
+      expect(fs.lstatSync(item.sidecars[0].targetPath).isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync(outsidePath, 'utf8')).toBe('outside sentinel');
+      const detail = await fixture.bundle.app.inject({
+        method: 'GET', url: `/api/local-folders/operations/${quarantine.json().batch.id}`,
+      });
+      expect(detail.json().batch.purgedCount).toBe(0);
+      expect(detail.json().items[0]).toMatchObject({ status: 'MOVED', sidecars: [{ status: 'MOVED' }] });
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
   it('revalidates each purge path after earlier deletions and records the partial result', async () => {
     let armed = false;
     let firstTarget = '';
@@ -1086,10 +1155,10 @@ describe('local folder quarantine HTTP API', () => {
         payload: { confirm: true, itemIds: [item.id] },
       });
       expect(firstPurge.statusCode, firstPurge.body).toBe(200);
-      expect(firstPurge.json().batch.purgedCount).toBe(0);
+      expect(firstPurge.json().batch.purgedCount).toBe(1);
       expect(firstPurge.json().items[0]).toMatchObject({
-        status: 'SKIPPED',
-        errorMessage: expect.stringContaining('隔离音频已清除'),
+        status: 'PURGED',
+        errorMessage: expect.stringContaining('EPERM'),
         sidecars: [{ status: 'PURGED' }, { status: 'MOVED' }],
       });
       expect(fs.existsSync(item.targetPath)).toBe(false);
@@ -1107,6 +1176,90 @@ describe('local folder quarantine HTTP API', () => {
         status: 'PURGED',
         sidecars: [{ status: 'PURGED' }, { status: 'PURGED' }],
       });
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('keeps purged audio status while restoring a sidecar left by partial purge', async () => {
+    let failTextPurge = false;
+    const fixture = await createQuarantineFixture({
+      fileSystem: {
+        unlinkSync: (targetPath) => {
+          if (failTextPurge && path.basename(String(targetPath)) === 'signal.txt') {
+            throw Object.assign(new Error('sidecar purge failure'), { code: 'EPERM' });
+          }
+          fs.unlinkSync(targetPath);
+        },
+      },
+    });
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.lrc'), 'lyric');
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.txt'), 'notes');
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      const item = quarantine.json().items[0];
+      failTextPurge = true;
+      const partial = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(partial.json().batch.purgedCount).toBe(1);
+      expect(partial.json().items[0]).toMatchObject({ status: 'PURGED', sidecars: [{ status: 'PURGED' }, { status: 'MOVED' }] });
+
+      failTextPurge = false;
+      const restoreSidecar = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/restore`,
+        payload: { itemIds: [item.id] },
+      });
+      expect(restoreSidecar.statusCode, restoreSidecar.body).toBe(200);
+      expect(restoreSidecar.json().batch.restoredCount).toBe(0);
+      expect(restoreSidecar.json().items[0]).toMatchObject({
+        status: 'PURGED',
+        sidecars: [{ status: 'PURGED' }, { status: 'RESTORED' }],
+      });
+      expect(fs.readFileSync(path.join(fixture.duplicateAlbum, 'signal.txt'), 'utf8')).toBe('notes');
+      expect(fs.existsSync(fixture.duplicatePath)).toBe(false);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('does not recount audio when a pending sidecar disappears before purge retry', async () => {
+    let failTextPurge = false;
+    const fixture = await createQuarantineFixture({
+      fileSystem: {
+        unlinkSync: (targetPath) => {
+          if (failTextPurge && path.basename(String(targetPath)) === 'signal.txt') {
+            throw Object.assign(new Error('sidecar purge failure'), { code: 'EPERM' });
+          }
+          fs.unlinkSync(targetPath);
+        },
+      },
+    });
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.lrc'), 'lyric');
+    fs.writeFileSync(path.join(fixture.duplicateAlbum, 'signal.txt'), 'notes');
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      const item = quarantine.json().items[0];
+      failTextPurge = true;
+      const partial = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(partial.json().batch.purgedCount).toBe(1);
+      failTextPurge = false;
+      fs.unlinkSync(item.sidecars[1].targetPath);
+      const retry = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(retry.statusCode, retry.body).toBe(200);
+      expect(retry.json().batch.purgedCount).toBe(1);
+      expect(retry.json().items[0]).toMatchObject({ status: 'PURGED', sidecars: [{ status: 'PURGED' }, { status: 'SKIPPED' }] });
     } finally {
       await fixture.bundle.app.close();
     }
@@ -1265,6 +1418,62 @@ describe('local folder quarantine HTTP API', () => {
     }
   });
 
+  it('refreshes every registered directory identity alias after restore', async () => {
+    const aliasRoot = tempDir('tunesync-quarantine-bind-alias-');
+    let duplicateRootPaths = new Set<string>();
+    let simulateBindAlias = false;
+    const sharedDevice = 7_700_123n;
+    const sharedInode = 8_800_456n;
+    const fixture = await createMultipleDuplicateFixture({
+      duplicatePaths: ['Album/Sub/signal.flac'],
+      aliasFolderRoot: aliasRoot,
+      fileSystem: {
+        statBigintSync: (targetPath) => {
+          const stats = fs.statSync(targetPath, { bigint: true });
+          const resolved = path.resolve(String(targetPath));
+          if (simulateBindAlias && (duplicateRootPaths.has(resolved) || resolved === path.resolve(aliasRoot))) {
+            return new Proxy(stats, {
+              get(target, property, receiver) {
+                if (property === 'dev') return sharedDevice;
+                if (property === 'ino') return sharedInode;
+                return Reflect.get(target, property, receiver);
+              },
+            });
+          }
+          return stats;
+        },
+      },
+    });
+    duplicateRootPaths = new Set([
+      path.resolve(fixture.duplicateRoot),
+      fs.realpathSync(fixture.duplicateRoot),
+    ]);
+    try {
+      const targetPath = path.join(aliasRoot, 'Album', 'Sub', 'signal.flac');
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, buildFlac('Signal'));
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: fixture.payloadFor(fixture.duplicates),
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      simulateBindAlias = true;
+      const restore = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/restore`, payload: {},
+      });
+      expect(restore.statusCode, restore.body).toBe(200);
+      const aliasTracks = await fixture.bundle.app.inject({
+        method: 'GET', url: `/api/local-folders/${fixture.aliasFolderId}/tracks`,
+      });
+      expect(aliasTracks.statusCode, aliasTracks.body).toBe(200);
+      expect(aliasTracks.json().tracks.map((track: { fileName: string }) => track.fileName)).toEqual(['signal.flac']);
+      const folders = await fixture.bundle.app.inject({ method: 'GET', url: '/api/local-folders' });
+      expect(folders.json().find((folder: { id: string }) => folder.id === fixture.aliasFolderId).trackCount).toBe(1);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
   it('indexes a restored path beyond the normal scan cap and refreshes folder statistics', async () => {
     const previousLimit = process.env.LOCAL_FOLDER_MAX_SCAN_FILES;
     const fixture = await createMultipleDuplicateFixture({ duplicatePaths: ['a-first.flac', 'z-target.flac'] });
@@ -1370,6 +1579,72 @@ describe('local folder quarantine HTTP API', () => {
         expect(quarantine.statusCode).toBe(400);
         expect(fs.existsSync(path.join(folderRoot, keeperName))).toBe(true);
       }
+    } finally {
+      await bundle.app.close();
+    }
+  });
+
+  it('protects canonically equivalent APFS names across overlapping folder indexes', async () => {
+    const dataDir = tempDir('tunesync-quarantine-unicode-alias-data-');
+    const folderRoot = tempDir('tunesync-quarantine-unicode-alias-library-');
+    const aliasRoot = path.join(os.tmpdir(), `tunesync-quarantine-unicode-alias-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    const quarantineRoot = tempDir('tunesync-quarantine-unicode-alias-target-');
+    const composedName = '\u00c9.flac';
+    const decomposedName = 'E\u0301.flac';
+    fs.writeFileSync(path.join(folderRoot, composedName), buildFlac('Signal'));
+    let resolvesAsSameEntry = false;
+    try {
+      const composed = fs.statSync(path.join(folderRoot, composedName), { bigint: true });
+      const decomposed = fs.statSync(path.join(folderRoot, decomposedName), { bigint: true });
+      resolvesAsSameEntry = composed.dev === decomposed.dev && composed.ino === decomposed.ino;
+    } catch {
+      // Normalization-sensitive filesystems do not resolve the alternate spelling.
+    }
+    if (!resolvesAsSameEntry) return;
+
+    fs.symlinkSync(folderRoot, aliasRoot, 'dir');
+    tempDirs.push(aliasRoot);
+    const bundle = await buildServer({ dataDir, enableScheduler: false });
+    try {
+      const actualFolder = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Actual', folderPath: folderRoot },
+      });
+      const aliasFolder = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders', payload: { name: 'Alias', folderPath: aliasRoot },
+      });
+      const actualFolderId = actualFolder.json().folder.id as string;
+      const aliasFolderId = aliasFolder.json().folder.id as string;
+      await bundle.app.inject({
+        method: 'PUT', url: '/api/local-folders/settings', payload: { quarantineDir: quarantineRoot },
+      });
+      const scan = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/scan',
+        payload: { folderIds: [actualFolderId, aliasFolderId], keepStrategy: 'FOLDER_PRIORITY', refreshBeforeScan: false },
+      });
+      const group = scan.json().exactGroups[0];
+      const keeper = group.tracks.find((entry: { track: { folderId: string } }) => entry.track.folderId === actualFolderId).track;
+      const selected = group.tracks.find((entry: { track: { folderId: string } }) => entry.track.folderId === aliasFolderId).track;
+      bundle.ctx.sqlite.prepare(
+        'UPDATE local_music_tracks SET relative_path = ?, file_name = ? WHERE id = ?',
+      ).run(decomposedName, decomposedName, selected.id);
+      const quarantine = await bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine',
+        payload: {
+          keeperTrackIds: [keeper.id],
+          items: [{
+            trackId: selected.id,
+            keeperTrackId: keeper.id,
+            expectedFileSizeBytes: selected.fileSizeBytes,
+            expectedModifiedAtMs: selected.modifiedAtMs,
+            keeperExpectedFileSizeBytes: keeper.fileSizeBytes,
+            keeperExpectedModifiedAtMs: keeper.modifiedAtMs,
+          }],
+        },
+      });
+      expect(quarantine.statusCode).toBe(400);
+      expect(fs.existsSync(path.join(folderRoot, composedName))).toBe(true);
+      const history = await bundle.app.inject({ method: 'GET', url: '/api/local-folders/operations' });
+      expect(history.json().batches).toHaveLength(0);
     } finally {
       await bundle.app.close();
     }

@@ -303,10 +303,7 @@ export function LocalFolderDedupView({ folders, onNotify, onQuarantined }: Local
 
   const changeKeeper = (group: LocalFolderDedupGroupDto, keeperTrackId: string) => {
     setSelections((current) => {
-      const selectedTrackIds = [...new Set([
-        ...defaultSelectedTrackIds(group, keeperTrackId),
-        ...(current[group.id]?.selectedTrackIds ?? []).filter((trackId) => trackId !== keeperTrackId),
-      ])];
+      const selectedTrackIds = defaultSelectedTrackIds(group, keeperTrackId);
       return {
         ...current,
         [group.id]: { keeperTrackId, selectedTrackIds },

@@ -221,8 +221,12 @@ describe('Web UI i18n Locale Packs', () => {
       '保留曲目所在目录无法访问（EACCES），已跳过隔离。',
       '重复曲目与保留曲目已指向同一物理目录项，已跳过隔离。',
       '隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。',
-      '隔离音频已清除；剩余伴随文件仍可恢复或清除。',
       '文件操作批次正在修改，请稍后重试',
+      '原始路径已有新文件，未覆盖。',
+      '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。',
+      '重复曲目或保留曲目无法验证（UNKNOWN），已跳过隔离。',
+      '隔离音频文件已缺失，未计入彻底清除。',
+      '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。',
       '隔离曲目的保留曲目集合不完整',
     ];
     for (const message of localFolderErrors) {
@@ -248,5 +252,10 @@ describe('Web UI i18n Locale Packs', () => {
     expect(localizeAlertMessage('扫描超过单目录上限 25000 首曲目，已截断；未访问曲目索引已保留。', true)).toBe('Scan exceeded the per-folder limit of 25000 tracks and was truncated; unvisited track indexes were preserved.');
     expect(localizeAlertMessage('恢复后索引刷新失败（lfold_1）：本地音乐目录正在扫描，请稍后重试', true))
       .toBe('Index refresh after restore failed for lfold_1: This local music folder is already being scanned; try again later');
+    const compoundWarning = localizeAlertMessage(
+      '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。; 伴随文件恢复目标已存在，未覆盖：signal.lrc',
+      true,
+    );
+    expect(compoundWarning).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });

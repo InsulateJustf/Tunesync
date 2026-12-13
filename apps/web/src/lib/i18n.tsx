@@ -1193,9 +1193,12 @@ export function localizeAlertMessage(
     .replace(/保留曲目缺失、不可读、为空或自扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because its keeper is missing, unreadable, empty, or changed since the scan.')
     .replace(/不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares the keeper inode across filesystems.')
     .replace(/隔离音频及伴随文件均已不存在，无文件可清除。/g, 'No quarantined audio or sidecar files remain to purge.')
-    .replace(/隔离音频已清除；剩余伴随文件仍可恢复或清除。/g, 'The quarantined audio was purged; remaining sidecars can still be restored or purged.')
     .replace(/隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。/g, 'The quarantined audio is missing; remaining sidecars can still be restored or purged.')
     .replace(/文件操作批次正在修改，请稍后重试/g, 'This file operation batch is being modified; try again shortly')
+    .replace(/原始路径已有新文件，未覆盖。/g, 'The original path has a new file; it was left untouched.')
+    .replace(/隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。/g, 'The quarantined audio changed during restore and was preserved; sidecars can still be restored.')
+    .replace(/隔离音频文件已缺失，未计入彻底清除。/g, 'The quarantined audio is missing and was not counted as purged.')
+    .replace(/重复曲目或保留曲目无法验证（([^）]+)），已跳过隔离。/g, 'Skipped quarantine because the duplicate or keeper identity could not be verified ($1).')
     .replace(/重复曲目与保留曲目已指向同一物理目录项，已跳过隔离。/g, 'Skipped quarantine because the duplicate and keeper resolve to the same directory entry.')
     .replace(/(重复曲目|保留曲目)所在目录已消失，已跳过隔离。/g, (_match, role: string) =>
       `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} parent directory disappeared.`,

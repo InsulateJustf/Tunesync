@@ -213,8 +213,11 @@ export class LocalFileOpsService {
     const parent = this.fs.statBigintSync(parentPath);
     const requestedName = path.basename(filePath);
     const names = this.fs.readdirSync(parentPath);
-    const canonicalName = names.find((name) => name === requestedName) ??
-      names.find((name) => name.toLowerCase() === requestedName.toLowerCase()) ?? requestedName;
+    const exactName = names.find((name) => name === requestedName);
+    const normalizedName = requestedName.normalize('NFC').toLowerCase();
+    const equivalentNames = exactName ? [] : names.filter((name) => name.normalize('NFC').toLowerCase() === normalizedName);
+    if (equivalentNames.length > 1) throw new LocalFolderError('无法唯一确认曲目的文件系统名称', 409);
+    const canonicalName = exactName ?? equivalentNames[0] ?? requestedName;
     return `${parent.dev}:${parent.ino}\0${canonicalName}`;
   }
   private unavailableEntryMessage(role: '重复曲目' | '保留曲目', filePath: string, error: unknown): string {
@@ -821,6 +824,7 @@ export class LocalFileOpsService {
       const row = selectedItems[rowIndex]!;
       const alreadyRestored = row.status === 'RESTORED';
       const audioWasSkipped = row.status === 'SKIPPED';
+      const audioWasPurged = row.status === 'PURGED';
       const sidecars = parseSidecars(row.sidecarsJson);
       const hasPendingSidecars = sidecars.some((sidecar) => sidecar.status === 'MOVED');
       if (row.status !== 'MOVED' && !alreadyRestored && !hasPendingSidecars) continue;
@@ -847,7 +851,8 @@ export class LocalFileOpsService {
         this.validatePurgePath(quarantineRoot, sidecar.targetPath);
       }
       try {
-        let audioOutcome: ItemRow['status'] = alreadyRestored ? 'RESTORED' : row.status;
+        let audioOutcome: ItemRow['status'] = alreadyRestored ? 'RESTORED' : audioWasPurged ? 'PURGED' : row.status;
+        let audioConflict = false;
         let audioMessage: string | null = audioWasSkipped
           ? '隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。'
           : null;
@@ -855,8 +860,9 @@ export class LocalFileOpsService {
         for (const sidecar of pendingSidecars) {
           this.ensureDirectoriesWithinRoot(folder.folderPath, path.dirname(sidecar.sourcePath));
         }
-        if (!alreadyRestored && !audioWasSkipped) {
+        if (!alreadyRestored && !audioWasSkipped && !audioWasPurged) {
           if (pathStat(this.fs, row.sourcePath)) {
+            audioConflict = true;
             audioMessage = '原始路径已有新文件，未覆盖。';
           } else if (!this.validatePurgePath(quarantineRoot, row.targetPath)) {
             audioOutcome = 'SKIPPED';
@@ -868,6 +874,7 @@ export class LocalFileOpsService {
               restoredCount += 1;
               restoredPaths.add(row.sourcePath);
             } else {
+              audioConflict = true;
               audioMessage = audioMove === 'EXISTS'
                 ? '原始路径已有新文件，未覆盖。'
                 : '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。';
@@ -877,27 +884,29 @@ export class LocalFileOpsService {
 
         const updatedSidecars = [...sidecars];
         const sidecarErrors: string[] = [];
-        for (let index = 0; index < sidecars.length; index += 1) {
-          const sidecar = sidecars[index]!;
-          if (sidecar.status !== 'MOVED') continue;
-          try {
-            if (!this.validatePurgePath(quarantineRoot, sidecar.targetPath)) {
-              updatedSidecars[index] = { ...sidecar, status: 'SKIPPED' };
-              sidecarErrors.push(`隔离伴随文件已缺失：${path.basename(sidecar.sourcePath)}`);
-              continue;
+        if (!audioConflict) {
+          for (let index = 0; index < sidecars.length; index += 1) {
+            const sidecar = sidecars[index]!;
+            if (sidecar.status !== 'MOVED') continue;
+            try {
+              if (!this.validatePurgePath(quarantineRoot, sidecar.targetPath)) {
+                updatedSidecars[index] = { ...sidecar, status: 'SKIPPED' };
+                sidecarErrors.push(`隔离伴随文件已缺失：${path.basename(sidecar.sourcePath)}`);
+                continue;
+              }
+              const result = this.moveNoReplace(sidecar.targetPath, sidecar.sourcePath);
+              if (result === 'MOVED') {
+                updatedSidecars[index] = { ...sidecar, status: 'RESTORED' };
+              } else if (result === 'EXISTS') {
+                sidecarErrors.push(`伴随文件恢复目标已存在，未覆盖：${path.basename(sidecar.sourcePath)}`);
+              } else {
+                sidecarErrors.push(`伴随文件在恢复时发生变化，已跳过：${path.basename(sidecar.sourcePath)}`);
+              }
+            } catch (error) {
+              sidecarErrors.push(error instanceof LocalFolderError
+                ? error.message
+                : `伴随文件恢复失败（${errorCode(error) ?? 'UNKNOWN'}）：${path.basename(sidecar.sourcePath)}`);
             }
-            const result = this.moveNoReplace(sidecar.targetPath, sidecar.sourcePath);
-            if (result === 'MOVED') {
-              updatedSidecars[index] = { ...sidecar, status: 'RESTORED' };
-            } else if (result === 'EXISTS') {
-              sidecarErrors.push(`伴随文件恢复目标已存在，未覆盖：${path.basename(sidecar.sourcePath)}`);
-            } else {
-              sidecarErrors.push(`伴随文件在恢复时发生变化，已跳过：${path.basename(sidecar.sourcePath)}`);
-            }
-          } catch (error) {
-            sidecarErrors.push(error instanceof LocalFolderError
-              ? error.message
-              : `伴随文件恢复失败（${errorCode(error) ?? 'UNKNOWN'}）：${path.basename(sidecar.sourcePath)}`);
           }
         }
         this.cleanupEmptyDirectories(path.dirname(row.targetPath), quarantineRoot, true);
@@ -920,7 +929,10 @@ export class LocalFileOpsService {
 
     if (restoredPaths.size > 0) {
       try {
-        await this.localFolders.refreshTracksAtPaths([...restoredPaths]);
+        await this.localFolders.refreshTracksAtPaths(
+          [...restoredPaths],
+          (target) => this.fs.statBigintSync(target),
+        );
       } catch (error) {
         warnings.add(`恢复后索引刷新失败（${[...restoredPaths].join(', ')}）：${operationFailureMessage(error)}`);
       }
@@ -963,36 +975,45 @@ export class LocalFileOpsService {
     }
     const batchRoot = batch.targetRootPath;
     const selectedItems = this.findItems(batchId, input.itemIds);
+    for (const row of selectedItems) {
+      const sidecars = parseSidecars(row.sidecarsJson);
+      const hasPendingSidecars = sidecars.some((sidecar) => sidecar.status === 'MOVED');
+      if (row.status !== 'MOVED' && !hasPendingSidecars) continue;
+      if (row.status === 'MOVED') this.validatePurgePath(batchRoot, row.targetPath);
+      for (const sidecar of sidecars) {
+        if (sidecar.status === 'MOVED') this.validatePurgePath(batchRoot, sidecar.targetPath);
+      }
+    }
     const warnings = new Set(parseJson<string[]>(batch.warningsJson, []));
     let purgedCount = batch.purgedCount;
     for (let rowIndex = 0; rowIndex < selectedItems.length; rowIndex += 1) {
       let row = selectedItems[rowIndex]!;
       const sidecars = parseSidecars(row.sidecarsJson);
-      const updatedSidecars = [...sidecars];
       const hasPendingSidecars = sidecars.some((sidecar) => sidecar.status === 'MOVED');
-      if (
-        row.status !== 'MOVED' && row.status !== 'RESTORED' &&
-        !(row.status === 'SKIPPED' && hasPendingSidecars) &&
-        !(row.status === 'FAILED' && hasPendingSidecars)
-      ) continue;
-      let hadQuarantineArtifact = false;
+      if (row.status !== 'MOVED' && !hasPendingSidecars) continue;
+      const updatedSidecars = [...sidecars];
       try {
-        if (row.status === 'MOVED' && this.validatePurgePath(batchRoot, row.targetPath)) {
-          hadQuarantineArtifact = true;
-          this.fs.unlinkSync(row.targetPath);
-          const sidecarsRemain = updatedSidecars.some((sidecar) => sidecar.status === 'MOVED');
-          if (sidecarsRemain) {
-            row = this.setItem(row, {
-              status: 'SKIPPED',
-              errorMessage: '隔离音频已清除；剩余伴随文件仍可恢复或清除。',
-            });
+        if (row.status === 'MOVED') {
+          if (this.validatePurgePath(batchRoot, row.targetPath)) {
+            this.fs.unlinkSync(row.targetPath);
+            row = this.ctx.sqlite.transaction(() => {
+              const purgedItem = this.setItem(row, {
+                status: 'PURGED',
+                sidecarsJson: JSON.stringify(updatedSidecars),
+                errorMessage: null,
+              });
+              purgedCount += 1;
+              this.ctx.db.update(localFileOpBatches).set({ purgedCount })
+                .where(eq(localFileOpBatches.id, batchId)).run();
+              return purgedItem;
+            })();
           } else {
-            row = this.setItem(row, { status: 'PURGED', errorMessage: null });
-            purgedCount += 1;
-            this.ctx.db.update(localFileOpBatches).set({ purgedCount })
-              .where(eq(localFileOpBatches.id, batchId)).run();
+            const message = '隔离音频文件已缺失，未计入彻底清除。';
+            row = this.setItem(row, { status: 'SKIPPED', errorMessage: message });
+            warnings.add(message);
           }
         }
+
         for (let sidecarIndex = 0; sidecarIndex < sidecars.length; sidecarIndex += 1) {
           const sidecar = sidecars[sidecarIndex]!;
           if (sidecar.status !== 'MOVED') continue;
@@ -1000,45 +1021,17 @@ export class LocalFileOpsService {
             updatedSidecars[sidecarIndex] = { ...sidecar, status: 'SKIPPED' };
             const message = `隔离伴随文件已缺失：${path.basename(sidecar.sourcePath)}`;
             warnings.add(message);
-            row = this.setItem(row, { sidecarsJson: JSON.stringify(updatedSidecars), errorMessage: message });
+            row = this.setItem(row, {
+              sidecarsJson: JSON.stringify(updatedSidecars),
+              errorMessage: row.status === 'SKIPPED' || row.status === 'FAILED' ? row.errorMessage : message,
+            });
             continue;
           }
-          hadQuarantineArtifact = true;
           this.fs.unlinkSync(sidecar.targetPath);
           updatedSidecars[sidecarIndex] = { ...sidecar, status: 'PURGED' };
           row = this.setItem(row, {
             sidecarsJson: JSON.stringify(updatedSidecars),
             errorMessage: row.status === 'SKIPPED' || row.status === 'FAILED' ? row.errorMessage : null,
-          });
-        }
-
-        if (row.status === 'MOVED' || row.status === 'SKIPPED') {
-          const audioRemains = row.status === 'MOVED' && Boolean(pathStat(this.fs, row.targetPath));
-          const sidecarsRemain = updatedSidecars.some((sidecar) => sidecar.status === 'MOVED');
-          if (!audioRemains && !sidecarsRemain && hadQuarantineArtifact) {
-            row = this.setItem(row, {
-              status: 'PURGED',
-              sidecarsJson: JSON.stringify(updatedSidecars),
-              errorMessage: null,
-            });
-            purgedCount += 1;
-            this.ctx.db.update(localFileOpBatches).set({ purgedCount })
-              .where(eq(localFileOpBatches.id, batchId)).run();
-          } else if (!audioRemains && !sidecarsRemain) {
-            const message = '隔离音频及伴随文件均已不存在，无文件可清除。';
-            row = this.setItem(row, {
-              status: 'SKIPPED',
-              sidecarsJson: JSON.stringify(updatedSidecars),
-              errorMessage: message,
-            });
-            warnings.add(message);
-          } else {
-            row = this.setItem(row, { sidecarsJson: JSON.stringify(updatedSidecars), errorMessage: null });
-          }
-        } else {
-          row = this.setItem(row, {
-            sidecarsJson: JSON.stringify(updatedSidecars),
-            errorMessage: row.status === 'FAILED' ? row.errorMessage : null,
           });
         }
         this.cleanupEmptyDirectories(path.dirname(row.targetPath), batchRoot, true);
