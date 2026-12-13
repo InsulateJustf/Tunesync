@@ -1492,6 +1492,7 @@
   "localFolders.dedup.quarantineConfirm": "Quarantine selected tracks",
   "localFolders.dedup.quarantining": "Moving tracks into quarantine...",
   "localFolders.dedup.quarantineFinished": "Quarantine finished: {{moved}} moved, {{skipped}} skipped, {{failed}} failed.",
+  "localFolders.dedup.continueOrganizingKeepers": "Continue organizing keeper tracks",
   "localFolders.emptyDesc": "Add a directory containing your owned FLAC / ALAC / MP3 files to build a fast incremental tag index and cross-check streaming playlists.",
   "localFolders.emptyTitle": "No local music folders indexed yet",
   "localFolders.exportM3u8Btn": "Export Local .m3u8",

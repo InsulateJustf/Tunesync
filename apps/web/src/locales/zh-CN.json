@@ -1492,6 +1492,7 @@
   "localFolders.dedup.quarantineConfirm": "确认隔离所选曲目",
   "localFolders.dedup.quarantining": "正在将曲目移入隔离目录…",
   "localFolders.dedup.quarantineFinished": "隔离完成：已移动 {{moved}} 首、跳过 {{skipped}} 首、失败 {{failed}} 首。",
+  "localFolders.dedup.continueOrganizingKeepers": "继续整理保留曲目",
   "localFolders.emptyDesc": "添加你已合法拥有的本地 FLAC / ALAC / MP3 文件夹路径，即可建立增量元数据索引并与在线歌单互查。",
   "localFolders.emptyTitle": "尚未添加本地音乐目录",
   "localFolders.exportM3u8Btn": "导出本地 .m3u8",

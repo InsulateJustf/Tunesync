@@ -215,6 +215,29 @@ export class LocalFileOpsService {
   }
 
   private toItemDto(row: ItemRow): LocalFileOperationItemDto {
+    const sidecars = parseSidecars(row.sidecarsJson);
+    const stagedAudio = this.stagedPathFor(row, { sourcePath: row.sourcePath, targetPath: row.targetPath });
+    let targetAudio = false;
+    const targetStat = row.status === 'MOVED' ? pathStat(this.fs, row.targetPath) : null;
+    if (targetStat?.isFile() && row.targetInodeKey && targetStat.size === row.fileSizeBytes) {
+      try {
+        targetAudio = hasIdentity(row.targetInodeKey, this.fs.lstatBigintSync(row.targetPath));
+        if (targetAudio && row.contentSha256) targetAudio = this.hashFile(row.targetPath) === row.contentSha256.toLowerCase();
+      } catch {
+        targetAudio = false;
+      }
+    }
+    const recoverableSidecar = sidecars.some((sidecar) => {
+      if (sidecar.status === 'RESTORED' || sidecar.status === 'PURGED') return false;
+      const stage = this.stagedPathFor(row, { sourcePath: sidecar.sourcePath, targetPath: sidecar.targetPath, sidecar });
+      if (stage) return true;
+      if (sidecar.status !== 'MOVED' || !sidecar.targetIdentity || !pathStat(this.fs, sidecar.targetPath)?.isFile()) return false;
+      try {
+        return hasIdentity(sidecar.targetIdentity, this.fs.lstatBigintSync(sidecar.targetPath));
+      } catch {
+        return false;
+      }
+    });
     return {
       id: row.id,
       batchId: row.batchId,
@@ -227,8 +250,9 @@ export class LocalFileOpsService {
       modifiedAtMs: row.modifiedAtMs,
       contentSha256: row.contentSha256,
       inodeKey: row.inodeKey,
-      sidecars: parseSidecars(row.sidecarsJson).map(({ sourcePath, targetPath, status }) => ({ sourcePath, targetPath, status })),
+      sidecars: sidecars.map(({ sourcePath, targetPath, status }) => ({ sourcePath, targetPath, status })),
       status: row.status as LocalFileOperationItemDto['status'],
+      restoreAvailable: stagedAudio !== null || targetAudio || recoverableSidecar,
       errorMessage: row.errorMessage,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -1595,6 +1619,12 @@ export class LocalFileOpsService {
                 updatedSidecars[index] = { ...sidecar, status: 'FAILED' };
                 sidecarErrors.push(`Sidecar transfer failed: ${path.basename(sidecar.sourcePath)} (${errorCode(error) ?? 'UNKNOWN'}).`);
               }
+              const latestSidecars = parseSidecars(this.ctx.db.select().from(localFileOpItems)
+                .where(eq(localFileOpItems.id, unit.row.id)).get()!.sidecarsJson);
+              updatedSidecars[index] = {
+                ...latestSidecars[index]!,
+                status: updatedSidecars[index]!.status,
+              };
               this.persistSidecars(unit.row.id, updatedSidecars);
             }
             if (sidecarErrors.length > 0) message = sidecarErrors.join('; ');
@@ -1620,6 +1650,10 @@ export class LocalFileOpsService {
         }
         const currentItem = this.ctx.db.select().from(localFileOpItems)
           .where(eq(localFileOpItems.id, unit.row.id)).get()!;
+        const currentAudioStage = this.stagedPathFor(currentItem, { sourcePath: currentItem.sourcePath, targetPath: currentItem.targetPath });
+        if (currentAudioStage && !pathStat(this.fs, currentItem.sourcePath)) {
+          this.removeMovedSourceFromIndex(currentItem, folderRows, affectedFolderIds);
+        }
         this.setItem(currentItem, { status, errorMessage: message });
         if (message) this.persistBatchWarning(batchId, warnings, message);
       }
@@ -1742,14 +1776,19 @@ export class LocalFileOpsService {
             const sourceUnchanged = sourceIdentity && source && hasIdentity(`${ownership.sourceDevice}:${ownership.sourceInode}`, sourceIdentity) &&
               sourceIdentity.size === BigInt(ownership.sourceSize) && source.mtimeMs === ownership.sourceMtimeMs;
             let publishedTargetIsSameFile = false;
+            let publishedTargetHasSameContent = false;
             if (target?.isFile()) {
               try {
                 publishedTargetIsSameFile = sameFileIdentity(identity, this.fs.lstatBigintSync(ownership.targetPath));
+                if (batch.kind === 'DEDUP_QUARANTINE') {
+                  publishedTargetHasSameContent = this.sameContent(entryPath, ownership.targetPath);
+                }
               } catch {
                 publishedTargetIsSameFile = false;
+                publishedTargetHasSameContent = false;
               }
             }
-            safeToRemove = safeToRemove && (sourceUnchanged || publishedTargetIsSameFile);
+            safeToRemove = safeToRemove && (sourceUnchanged || publishedTargetIsSameFile || publishedTargetHasSameContent);
           } catch {
             safeToRemove = false;
           }
@@ -2038,6 +2077,14 @@ export class LocalFileOpsService {
         if (status === 'MOVED') {
           if (batch.transferMode === 'MOVE') this.removeMovedSourceFromIndex(item, folders, affectedFolderIds);
           if (batch.kind === 'ORGANIZE_RENAME') pathsToRefresh.push(item.targetPath);
+        } else if (batch.kind === 'ORGANIZE_RENAME' && item.status === 'PENDING') {
+          const ownedAudioStage = parseTemporaryFiles(item.temporaryFilesJson).some((entry) =>
+            path.basename(entry.path).startsWith('.tunesync.stage.') &&
+            path.resolve(entry.sourcePath) === path.resolve(item.sourcePath) &&
+            Boolean(pathStat(this.fs, entry.path)?.isFile()) &&
+            !pathStat(this.fs, item.sourcePath),
+          );
+          if (ownedAudioStage) this.removeMovedSourceFromIndex(item, folders, affectedFolderIds);
         }
         if ((index + 1) % 20 === 0) await setImmediate();
       }
@@ -2083,23 +2130,41 @@ export class LocalFileOpsService {
     const warnings = new Set(parseJson<string[]>(batch.warningsJson, []));
     const units: OrganizeMoveUnit[] = [];
     for (const row of selectedItems) {
-      if (row.status === 'RESTORED') continue;
       const forwardAudioPair: OrganizePathPair = { sourcePath: row.sourcePath, targetPath: row.targetPath };
       const stagedAudio = this.stagedPathFor(row, forwardAudioPair);
-      const targetAudioExists = row.status === 'MOVED' && Boolean(pathStat(this.fs, row.targetPath)?.isFile());
-      const audioSourcePath = targetAudioExists ? row.targetPath : stagedAudio;
+      const targetAudio = pathStat(this.fs, row.targetPath);
+      let ownedTargetAudio = false;
+      if (row.status === 'MOVED' && targetAudio?.isFile() && row.targetInodeKey && targetAudio.size === row.fileSizeBytes) {
+        try {
+          ownedTargetAudio = hasIdentity(row.targetInodeKey, this.fs.lstatBigintSync(row.targetPath));
+          if (ownedTargetAudio && row.contentSha256) ownedTargetAudio = this.hashFile(row.targetPath) === row.contentSha256.toLowerCase();
+        } catch {
+          ownedTargetAudio = false;
+        }
+      }
+      const audioSourcePath = stagedAudio ?? (ownedTargetAudio ? row.targetPath : null);
       const pairs: OrganizePathPair[] = [];
-      if (audioSourcePath) pairs.push({ sourcePath: audioSourcePath, targetPath: row.sourcePath });
+      if (row.status !== 'RESTORED' && audioSourcePath) {
+        pairs.push({ sourcePath: audioSourcePath, targetPath: row.sourcePath });
+      }
 
       for (const sidecar of parseSidecars(row.sidecarsJson)) {
-        if (sidecar.status === 'RESTORED' || sidecar.status === 'PURGED' || sidecar.status === 'SKIPPED') continue;
         const stagedSidecar = this.stagedPathFor(row, {
           sourcePath: sidecar.sourcePath,
           targetPath: sidecar.targetPath,
           sidecar,
         });
-        const targetExists = sidecar.status === 'MOVED' && Boolean(pathStat(this.fs, sidecar.targetPath)?.isFile());
-        const sidecarSourcePath = targetExists ? sidecar.targetPath : stagedSidecar;
+        if (sidecar.status === 'RESTORED' || sidecar.status === 'PURGED' || (sidecar.status === 'SKIPPED' && !stagedSidecar)) continue;
+        const target = pathStat(this.fs, sidecar.targetPath);
+        let ownedTarget = false;
+        if (sidecar.status === 'MOVED' && target?.isFile() && sidecar.targetIdentity) {
+          try {
+            ownedTarget = hasIdentity(sidecar.targetIdentity, this.fs.lstatBigintSync(sidecar.targetPath));
+          } catch {
+            ownedTarget = false;
+          }
+        }
+        const sidecarSourcePath = stagedSidecar ?? (ownedTarget ? sidecar.targetPath : null);
         if (sidecarSourcePath) {
           pairs.push({ sourcePath: sidecarSourcePath, targetPath: sidecar.sourcePath, sidecar });
         }
@@ -2169,10 +2234,22 @@ export class LocalFileOpsService {
         .where(eq(localFileOpItems.id, unit.row.id)).get()!;
       const recordedStage = this.stagedPathFor(currentRow, pair);
       const sourcePath = recordedStage ?? pair.sourcePath;
-      if (!pathStat(this.fs, sourcePath)?.isFile()) return 'CHANGED';
+      const sourceStat = pathStat(this.fs, sourcePath);
+      if (!sourceStat?.isFile()) return 'CHANGED';
+      if (!recordedStage) {
+        const expectedIdentity = pair.sidecar
+          ? pair.sidecar.targetIdentity
+          : currentRow.targetInodeKey;
+        if (!expectedIdentity) return 'CHANGED';
+        try {
+          if (!hasIdentity(expectedIdentity, this.fs.lstatBigintSync(sourcePath))) return 'CHANGED';
+        } catch {
+          return 'CHANGED';
+        }
+      }
       const existingTarget = this.findExistingCaseInsensitive(pair.targetPath);
       if (existingTarget && path.resolve(existingTarget) !== path.resolve(sourcePath)) return 'EXISTS';
-      const result = this.moveNoReplace(sourcePath, pair.targetPath, undefined, {
+      const result = this.moveNoReplace(sourcePath, pair.targetPath, sourceStat, {
         onFallback: persistFallbackWarning,
         onTemporaryOwned: (ownership) => this.persistTemporaryOwnership(unit.row.id, ownership),
         onTemporaryRemoved: (temporaryPath) => this.removeTemporaryOwnership(unit.row.id, temporaryPath),

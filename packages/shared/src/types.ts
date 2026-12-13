@@ -1486,6 +1486,7 @@ export interface LocalFileOperationItemDto {
   inodeKey: string | null;
   sidecars: LocalFileOperationSidecarDto[];
   status: LocalFileOperationItemStatus;
+  restoreAvailable: boolean;
   errorMessage: string | null;
   createdAt: number;
   updatedAt: number;
