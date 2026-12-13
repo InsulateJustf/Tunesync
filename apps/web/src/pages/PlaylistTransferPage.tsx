@@ -265,7 +265,19 @@ function getActiveCandidate(
 
 export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPageProps) {
   const { t, isEn } = useI18n();
-  const [activeTab, setActiveTab] = useState<MainTab>('import');
+  const [activeTab, setActiveTab] = useState<MainTab>(() =>
+    new URLSearchParams(window.location.search).get('localView') === 'dedup' ? 'local_folders' : 'import',
+  );
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (new URLSearchParams(window.location.search).get('localView') === 'dedup') {
+        setActiveTab('local_folders');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // ==================== Import Tab State ====================
   const [importMode, setImportMode] = useState<ImportSourceMode>('file');
@@ -1247,7 +1259,14 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             type="button"
             role="tab"
             aria-selected={activeTab === 'import'}
-            onClick={() => setActiveTab('import')}
+            onClick={() => {
+              if (new URLSearchParams(window.location.search).has('localView')) {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('localView');
+                window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+              }
+              setActiveTab('import');
+            }}
             className={cn(
               'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
               activeTab === 'import'
@@ -1277,6 +1296,11 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             aria-selected={activeTab === 'export'}
             onClick={() => {
               stopPreviewAudio();
+              if (new URLSearchParams(window.location.search).has('localView')) {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('localView');
+                window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+              }
               setActiveTab('export');
             }}
             className={cn(

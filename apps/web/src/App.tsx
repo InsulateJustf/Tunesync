@@ -454,6 +454,16 @@ export function App() {
     }
   }, []);
 
+  const handleOpenLocalDedup = useCallback(() => {
+    setTab('transfer');
+    setMobileNavOpen(false);
+    const destination = `${TAB_PATHS.transfer}?localView=dedup`;
+    if (`${window.location.pathname}${window.location.search}` !== destination) {
+      window.history.pushState({}, '', destination);
+    }
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, []);
+
   const handleLinkClick = useCallback(
     (e: React.MouseEvent<HTMLAnchorElement>, nextTab: Tab) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
@@ -1188,7 +1198,12 @@ export function App() {
               <DailyDiscoveryPage accounts={accounts} rules={rules} onNotify={notify} />
             )}
             {tab === 'library' && (
-              <LibraryPage accounts={accounts} rules={rules} onNotify={notify} />
+              <LibraryPage
+                accounts={accounts}
+                rules={rules}
+                onNotify={notify}
+                onOpenLocalDedup={handleOpenLocalDedup}
+              />
             )}
             {tab === 'video-library' && (
               <VideoLibraryPage

@@ -25,6 +25,7 @@ import type {
 } from '@tunesync/shared';
 import { api } from '../api';
 import { useI18n } from '../lib/i18n';
+import { LocalFolderDedupView } from './LocalFolderDedupView';
 import { formatDuration, getPlatformLabel } from './Badges';
 import {
   AlertBanner,
@@ -78,6 +79,9 @@ export function LocalMusicFolderPanel({
   const [savingQuarantineDir, setSavingQuarantineDir] = useState(false);
   const [priorityUpdating, setPriorityUpdating] = useState(false);
   const [truncatedScanLimits, setTruncatedScanLimits] = useState<Record<string, number>>({});
+  const [activeView, setActiveView] = useState<'manage' | 'dedup'>(() =>
+    new URLSearchParams(window.location.search).get('localView') === 'dedup' ? 'dedup' : 'manage',
+  );
 
   // Add folder modal
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -131,6 +135,16 @@ export function LocalMusicFolderPanel({
   useEffect(() => {
     void loadFolderSettings();
   }, [loadFolderSettings]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveView(
+        new URLSearchParams(window.location.search).get('localView') === 'dedup' ? 'dedup' : 'manage',
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useEffect(() => {
     if (!browseFolder) return;
@@ -292,6 +306,13 @@ export function LocalMusicFolderPanel({
       setPriorityUpdating(false);
     }
   };
+  const handleViewChange = (nextView: 'manage' | 'dedup') => {
+    setActiveView(nextView);
+    const url = new URL(window.location.href);
+    if (nextView === 'dedup') url.searchParams.set('localView', 'dedup');
+    else url.searchParams.delete('localView');
+    window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  };
   const handleImportToStreaming = async (folder: LocalMusicFolderDto) => {
     try {
       const res = await api.getLocalFolderTransferTracks(folder.id);
@@ -387,15 +408,22 @@ export function LocalMusicFolderPanel({
                 key={view.id}
                 type="button"
                 role="tab"
-                aria-selected={index === 0}
-                disabled={index !== 0}
-                className={`min-w-0 break-words rounded-lg px-3 py-2 text-xs font-medium ${index === 0 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : 'text-slate-400 dark:text-zinc-600 cursor-not-allowed'}`}
+                aria-selected={view.id === activeView}
+                disabled={index > 1}
+                onClick={() => {
+                  if (view.id === 'manage' || view.id === 'dedup') handleViewChange(view.id);
+                }}
+                className={`min-w-0 break-words rounded-lg px-3 py-2 text-xs font-medium ${view.id === activeView ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-sm' : index > 1 ? 'text-slate-400 dark:text-zinc-600 cursor-not-allowed' : 'text-slate-600 dark:text-zinc-400 hover:bg-white/70 dark:hover:bg-zinc-800/60'}`}
               >
                 {view.label}
               </button>
             ))}
           </div>
 
+          {activeView === 'dedup' ? (
+            <LocalFolderDedupView folders={folders} onNotify={onNotify} />
+          ) : (
+            <>
           <form onSubmit={handleSaveQuarantineDir} className="mb-4 flex flex-col gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 p-4 sm:flex-row sm:items-end">
             <FormField label={t('localFolders.quarantineDirLabel')} className="flex-1">
               <Input
@@ -539,6 +567,8 @@ export function LocalMusicFolderPanel({
                 );
               })}
             </div>
+          )}
+            </>
           )}
         </CardBody>
       </Card>
