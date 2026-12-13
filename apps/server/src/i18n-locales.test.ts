@@ -228,6 +228,14 @@ describe('Web UI i18n Locale Packs', () => {
       '隔离音频文件已缺失，未计入彻底清除。',
       '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。',
       '隔离曲目的保留曲目集合不完整',
+      '启动对账无法确认临时文件所有权或其他副本，已保留供人工核查：.tunesync.tmp.partial',
+      '启动对账无法确认临时文件所有权或其他副本，已保留供人工核查：.tunesync.stage.only-copy',
+      '启动对账无法证明伴随文件目标归属：signal.lrc',
+      '启动对账无法确认源挂载仍可用（ENOENT），已保留索引并标记失败。',
+      '启动对账无法确认源挂载仍可用（EACCES），已保留索引并标记失败。',
+      '启动对账无法确认源挂载仍可用（UNKNOWN），已保留索引并标记失败。',
+      '伴随文件目标落位后发生变化，源文件与当前目标均已保留：signal.lrc',
+      '伴随文件恢复目标落位后发生变化，隔离文件与当前目标均已保留：signal.lrc',
     ];
     for (const message of localFolderErrors) {
       const en = localizeAlertMessage(message, true);

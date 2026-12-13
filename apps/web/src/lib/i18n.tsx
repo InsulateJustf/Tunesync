@@ -898,7 +898,6 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   '服务启动时已按磁盘状态对账；未自动续跑此批次。': 'Startup reconciliation checked the disk state; this batch was not resumed.',
   '启动对账发现伴随文件源与目标均存在，未删除任一文件。': 'Startup reconciliation found both sidecar paths; neither file was deleted.',
   '启动对账发现伴随文件源与目标均存在且无法证明目标归属，未删除任一文件。': 'Startup reconciliation found both sidecar paths without proof of target ownership; neither file was deleted.',
-  '启动对账无法证明伴随文件目标归属：': 'Startup reconciliation could not prove ownership of the sidecar target: ',
   '启动对账发现源文件与目标文件同时存在，未删除任一文件。': 'Startup reconciliation found both source and target files; neither file was deleted.',
   '启动对账未找到源文件或目标文件，需人工核查。': 'Startup reconciliation found neither source nor target; manual review is required.',
   '启动对账无法验证目标文件，已保留供人工核查。': 'Startup reconciliation could not verify the target file; it was preserved for manual review.',
@@ -907,8 +906,6 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   '启动对账无法验证目标文件的 SHA-256，已保留供人工核查。': 'Startup reconciliation could not verify the target file SHA-256; it was preserved for manual review.',
   '跨文件系统复制期间源文件发生变化；源文件与目标文件均已保留。': 'The source changed during a cross-filesystem copy; both source and target were preserved.',
   '跨文件系统移动落位后目标发生变化；源文件与当前目标均已保留。': 'The cross-filesystem target changed after publication; the source and current target were preserved.',
-  '启动对账无法确认源挂载仍可用（UNKNOWN），已保留索引并标记失败。': 'Startup reconciliation could not verify the source mount; the index entry was kept and the item marked failed.',
-  '启动对账无法确认临时文件所有权或其他副本，已保留供人工核查：': 'Startup reconciliation could not verify temporary-file ownership or another copy; it was preserved for manual review: ',
   '跨文件系统恢复期间源文件发生变化；隔离文件与恢复目标均已保留。': 'The source changed during cross-filesystem restore; both the quarantined file and restore target were preserved.',
   '原始路径已有新文件，未覆盖。': 'A newer file exists at the original path; it was not overwritten.',
   '原始本地音乐目录已移除，无法安全恢复。': 'The original local music folder is no longer registered; restore was skipped.',
@@ -1191,7 +1188,9 @@ export function localizeAlertMessage(
     .replace(/暂不支持更新平台\s*(\S+)/g, 'Updating platform $1 is not supported')
     .replace(/源账号不存在:\s*(.+)/g, 'Source account not found: $1')
     .replace(/目标账号不存在:\s*(.+)/g, 'Target account not found: $1')
-    .replace(/启动对账无法确认临时文件已安全落位，已保留供人工核查：(.+)/g, 'Startup reconciliation preserved a temporary file whose safe destination could not be confirmed: $1')
+    .replace(/启动对账无法确认临时文件所有权或其他副本，已保留供人工核查：(.+)/g, 'Startup reconciliation could not verify temporary-file ownership or another copy; it was preserved for manual review: $1')
+    .replace(/启动对账无法证明伴随文件目标归属：(.+)/g, 'Startup reconciliation could not prove ownership of the sidecar target: $1')
+    .replace(/启动对账无法确认源挂载仍可用（([^）]+)），已保留索引并标记失败。/g, 'Startup reconciliation could not verify the source mount ($1); the index entry was kept and the item marked failed.')
     .replace(/启动对账无法清理已验证的临时文件：(.+)/g, 'Startup reconciliation could not remove a verified temporary file: $1')
     .replace(/启动对账无法验证伴随文件：(.+)/g, 'Startup reconciliation could not verify sidecar: $1')
     .replace(/启动对账读取文件失败（([^）]+)），已保留供人工核查。/g, 'Startup reconciliation could not read a file ($1); it was preserved for manual review.')
@@ -1200,6 +1199,8 @@ export function localizeAlertMessage(
     )
     .replace(/伴随文件跨文件系统复制期间发生变化，源文件与目标文件均已保留：(.+)/g, 'Sidecar changed during cross-filesystem copy; source and target were preserved: $1')
     .replace(/伴随文件跨文件系统恢复期间发生变化，隔离文件与恢复目标均已保留：(.+)/g, 'Sidecar changed during cross-filesystem restore; quarantined file and restore target were preserved: $1')
+    .replace(/伴随文件目标落位后发生变化，源文件与当前目标均已保留：(.+)/g, 'The sidecar target changed after publication; the source and current target were preserved: $1')
+    .replace(/伴随文件恢复目标落位后发生变化，隔离文件与当前目标均已保留：(.+)/g, 'The sidecar restore target changed after publication; the quarantined file and current target were preserved: $1')
     .replace(/文件操作失败（([^）]+)）：.*/g, 'File operation failed ($1).')
     .replace(/文件系统拒绝此操作（([^）]+)）。/g, 'The file system denied the operation ($1).')
     .replace(/伴随文件迁移失败（([^）]+)）：(.+)/g, 'Sidecar move failed ($2; $1).')
