@@ -140,6 +140,15 @@ type Candidate = {
   item: LocalFolderOrganizePreviewItemDto;
 };
 
+function assertTransferMode(
+  locationMode: LocalFolderOrganizePreviewInput['locationMode'],
+  transferMode: LocalFolderOrganizePreviewInput['transferMode'],
+): void {
+  if (locationMode === 'IN_PLACE' && transferMode !== 'MOVE') {
+    throw new LocalFolderError('IN_PLACE organization only supports MOVE transfer mode', 400);
+  }
+}
+
 export class LocalFolderOrganizeService {
   constructor(
     private readonly localFolders: LocalMusicFolderService,
@@ -147,6 +156,7 @@ export class LocalFolderOrganizeService {
   ) {}
 
   async preview(input: LocalFolderOrganizePreviewInput): Promise<LocalFolderOrganizePreviewResultDto> {
+    assertTransferMode(input.locationMode, input.transferMode);
     const folders = this.localFolders.listFolders();
     const folderById = new Map(folders.map((folder) => [folder.id, folder]));
     const tracks = this.localFolders.listTracksForFolders(input.folderIds);
@@ -192,6 +202,17 @@ export class LocalFolderOrganizeService {
       };
     }).sort((left, right) => left.item.sourcePath.localeCompare(right.item.sourcePath));
 
+    const hardlinkPreflight = new Map<string, { supported: boolean; reason: string | null }>();
+    if (input.transferMode === 'HARDLINK' && targetRootPath) {
+      for (const candidate of candidates) {
+        const sourceDirectory = path.dirname(candidate.item.sourcePath);
+        const directoryKey = path.resolve(sourceDirectory).normalize('NFC');
+        if (!hardlinkPreflight.has(directoryKey)) {
+          hardlinkPreflight.set(directoryKey, this.fileOps.probeHardlink(sourceDirectory, targetRootPath));
+        }
+      }
+    }
+
     const directoryEntries = new Map<string, string[]>();
     const sourceOwner = new Map<string, Candidate>();
     for (const candidate of candidates) {
@@ -206,7 +227,17 @@ export class LocalFolderOrganizeService {
       if (input.skipMissingCoreTags && !candidate.track.hasEmbeddedTags) {
         candidate.item.status = 'SKIPPED_MISSING_TAGS';
         candidate.item.reason = 'The track has no embedded Core Tags.';
-      } else if (path.resolve(candidate.item.sourcePath) === path.resolve(candidate.targetPath)) {
+      } else if (input.transferMode === 'HARDLINK' && !hardlinkPreflight.get(
+        path.resolve(path.dirname(candidate.item.sourcePath)).normalize('NFC'),
+      )?.supported) {
+        candidate.item.status = 'UNSUPPORTED_HARDLINK';
+        candidate.item.reason = hardlinkPreflight.get(
+          path.resolve(path.dirname(candidate.item.sourcePath)).normalize('NFC'),
+        )?.reason ?? 'Hardlink is not supported from this source directory to the target root.';
+      } else if (
+        input.transferMode === 'MOVE' &&
+        path.resolve(candidate.item.sourcePath) === path.resolve(candidate.targetPath)
+      ) {
         candidate.item.status = 'UNCHANGED';
         candidate.item.reason = 'The source path already matches the template.';
       }
@@ -222,8 +253,10 @@ export class LocalFolderOrganizeService {
       let existing = findExistingCaseInsensitive(targetPath, directoryEntries);
       const existingKey = existing ? pathKey(existing) : null;
       const movableOwner = existingKey ? scheduledSources.get(existingKey) : undefined;
-      const selfCaseRename = existing !== null && samePhysicalEntry(existing, candidate.item.sourcePath);
-      const movableOwnerOwnsEntry = existing !== null && movableOwner !== undefined &&
+      const mayReplaceExistingSource = input.transferMode === 'MOVE';
+      const selfCaseRename = mayReplaceExistingSource && existing !== null &&
+        samePhysicalEntry(existing, candidate.item.sourcePath);
+      const movableOwnerOwnsEntry = mayReplaceExistingSource && existing !== null && movableOwner !== undefined &&
         samePhysicalEntry(existing, movableOwner.item.sourcePath);
       const duplicateTarget = targetOwners.has(pathKey(targetPath));
       if (!duplicateTarget && (!existing || selfCaseRename || (movableOwnerOwnsEntry && movableOwner.item.status === 'READY'))) {
@@ -290,7 +323,7 @@ export class LocalFolderOrganizeService {
     });
     const result: LocalFolderOrganizePreviewResultDto = {
       locationMode: input.locationMode,
-      transferMode: 'MOVE',
+      transferMode: input.transferMode,
       template: input.template,
       targetRootPath,
       targetFolderRegistered,
@@ -301,6 +334,7 @@ export class LocalFolderOrganizeService {
   }
 
   async execute(input: LocalFolderOrganizeExecuteInput): Promise<LocalFileOperationMutationDto> {
+    assertTransferMode(input.locationMode, input.transferMode);
     const preview = await this.preview(input);
     const previewByTrack = new Map(preview.items.map((item) => [item.trackId, item]));
     const foldersById = new Map(this.localFolders.listFolders().map((folder) => [folder.id, folder]));
@@ -322,6 +356,9 @@ export class LocalFolderOrganizeService {
         throw new LocalFolderError('The organize preview is stale or the requested target does not match its template.', 409);
       }
     }
-    return this.fileOps.organizeTracks(input);
+    return this.fileOps.organizeTracks({
+      ...input,
+      cleanupEmptyDirs: input.transferMode === 'MOVE' && input.cleanupEmptyDirs,
+    });
   }
 }
