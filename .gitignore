@@ -12,3 +12,7 @@ data/
 *.log
 *.tsbuildinfo
 coverage/
+.scratch/
+docs/adr/
+docs/agents/
+docs/plan/
