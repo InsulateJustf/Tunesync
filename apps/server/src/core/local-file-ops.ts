@@ -113,6 +113,7 @@ function parseJson<T>(value: string, fallback: T): T {
   fileSizeBytes?: number;
   modifiedAtMs?: number;
   contentSha256?: string;
+  targetPublished?: boolean;
 };
  type PreparedTransferSnapshot = {
   identity: BigIntStats;
@@ -125,6 +126,7 @@ function parseJson<T>(value: string, fallback: T): T {
   modifiedAtMs: number;
   contentSha256?: string;
   inodeKey: string;
+  published?: boolean;
 };
 type OrganizeInput = Omit<LocalFolderOrganizeExecuteInput, 'transferMode'> & {
   transferMode: LocalFileOperationTransferMode;
@@ -170,6 +172,7 @@ function parseSidecars(value: string): StoredSidecar[] {
       ...(typeof record.fileSizeBytes === 'number' ? { fileSizeBytes: record.fileSizeBytes } : {}),
       ...(typeof record.modifiedAtMs === 'number' ? { modifiedAtMs: record.modifiedAtMs } : {}),
       ...(typeof record.contentSha256 === 'string' ? { contentSha256: record.contentSha256 } : {}),
+      ...(typeof record.targetPublished === 'boolean' ? { targetPublished: record.targetPublished } : {}),
     }];
   });
 }
@@ -196,7 +199,8 @@ function isStoredTargetSnapshotRecord(value: unknown): value is StoredTargetSnap
     'fileSizeBytes' in value && typeof value.fileSizeBytes === 'number' &&
     'modifiedAtMs' in value && typeof value.modifiedAtMs === 'number' &&
     'inodeKey' in value && typeof value.inodeKey === 'string' &&
-    (!('contentSha256' in value) || typeof value.contentSha256 === 'string');
+    (!('contentSha256' in value) || typeof value.contentSha256 === 'string') &&
+    (!('published' in value) || typeof value.published === 'boolean');
 }
 
 function parseTargetSnapshot(value: string): StoredTargetSnapshot | null {
@@ -209,6 +213,7 @@ function parseTargetSnapshot(value: string): StoredTargetSnapshot | null {
     modifiedAtMs: record.modifiedAtMs,
     ...(record.contentSha256 ? { contentSha256: record.contentSha256 } : {}),
     inodeKey: record.inodeKey,
+    ...(typeof record.published === 'boolean' ? { published: record.published } : {}),
   };
 }
 
@@ -229,6 +234,7 @@ function sidecarTargetSnapshot(sidecar: StoredSidecar): StoredTargetSnapshot | n
     modifiedAtMs: sidecar.modifiedAtMs,
     ...(sidecar.contentSha256 ? { contentSha256: sidecar.contentSha256 } : {}),
     inodeKey: sidecar.targetIdentity,
+    published: sidecar.targetPublished === true,
   };
 }
 
@@ -283,18 +289,18 @@ export class LocalFileOpsService {
     };
   }
 
-  probeHardlink(sourceDirectory: string, targetRootPath: string): { supported: boolean; reason: string | null } {
-    let sourceDirectoryStat: BigIntStats;
+  probeHardlink(sourcePath: string, targetParentPath: string): { supported: boolean; reason: string | null } {
+    let sourceIdentity: BigIntStats;
     try {
-      sourceDirectoryStat = this.fs.statBigintSync(sourceDirectory);
-      if (!sourceDirectoryStat.isDirectory()) {
-        return { supported: false, reason: 'The source directory could not be inspected (ENOTDIR).' };
+      sourceIdentity = this.fs.lstatBigintSync(sourcePath);
+      if (!sourceIdentity.isFile()) {
+        return { supported: false, reason: 'The selected source path is not a regular file.' };
       }
     } catch (error) {
-      return { supported: false, reason: `The source directory could not be inspected (${errorCode(error) ?? 'UNKNOWN'}).` };
+      return { supported: false, reason: `The selected source file could not be inspected (${errorCode(error) ?? 'UNKNOWN'}).` };
     }
 
-    let targetDirectory = path.resolve(targetRootPath);
+    let targetDirectory = path.resolve(targetParentPath);
     let targetDirectoryStat: BigIntStats | undefined;
     while (!targetDirectoryStat) {
       try {
@@ -313,32 +319,11 @@ export class LocalFileOpsService {
         targetDirectory = parent;
       }
     }
-    if (sourceDirectoryStat.dev !== targetDirectoryStat.dev) {
+    if (sourceIdentity.dev !== targetDirectoryStat.dev) {
       return { supported: false, reason: 'Source and target are on different filesystems.' };
     }
 
-    let sourcePath: string | undefined;
-    try {
-      for (const name of this.fs.readdirSync(sourceDirectory)) {
-        const candidate = path.join(sourceDirectory, name);
-        try {
-          if (this.fs.lstatSync(candidate).isFile()) {
-            sourcePath = candidate;
-            break;
-          }
-        } catch {
-          // Entries can disappear while the directory is inspected.
-        }
-      }
-    } catch (error) {
-      return { supported: false, reason: `The source directory could not be inspected (${errorCode(error) ?? 'UNKNOWN'}).` };
-    }
-    if (!sourcePath) {
-      return { supported: false, reason: 'No regular source file is available for a hardlink probe.' };
-    }
-
     let probeTarget: string | undefined;
-    let probeSourceIdentity: BigIntStats | undefined;
     let probeAttempted = false;
     let probeCreated = false;
     let probeErrorCode: string | undefined;
@@ -357,11 +342,10 @@ export class LocalFileOpsService {
       if (targetExists) continue;
       probeAttempted = true;
       try {
-        probeSourceIdentity = this.fs.lstatBigintSync(sourcePath);
         this.fs.linkSync(sourcePath, probeTarget);
         probeCreated = true;
         const targetIdentity = this.fs.lstatBigintSync(probeTarget);
-        result = targetIdentity.isFile() && sameFileIdentity(probeSourceIdentity, targetIdentity)
+        result = targetIdentity.isFile() && sameFileIdentity(sourceIdentity, targetIdentity)
           ? { supported: true, reason: null }
           : { supported: false, reason: 'The target filesystem does not permit hardlinks (UNKNOWN).' };
       } catch (error) {
@@ -385,10 +369,7 @@ export class LocalFileOpsService {
     let cleanupError: string | undefined;
     try {
       const targetIdentity = this.fs.lstatBigintSync(probeTarget!);
-      if (probeSourceIdentity && (probeCreated || probeErrorCode !== 'EEXIST') &&
-        sameFileIdentity(probeSourceIdentity, targetIdentity)) {
-        this.fs.unlinkSync(probeTarget!);
-      }
+      if (probeCreated && sameFileIdentity(sourceIdentity, targetIdentity)) this.fs.unlinkSync(probeTarget!);
     } catch (error) {
       if (errorCode(error) !== 'ENOENT') cleanupError = errorCode(error) ?? 'UNKNOWN';
     }
@@ -430,16 +411,20 @@ export class LocalFileOpsService {
         if (errorCode(error) !== 'ENOENT' && errorCode(error) !== 'ENOTDIR') throw error;
       }
     }
-    if (targetStat?.isFile() && batch.transferMode !== 'MOVE') {
+    if (targetStat?.isFile() && batch.transferMode !== 'MOVE' && (row.status === 'MOVED' || row.status === 'FAILED')) {
       const targetSnapshot = parseTargetSnapshot(row.temporaryFilesJson);
-      if (targetSnapshot) {
+      if (targetSnapshot && (targetSnapshot.published === true || (
+        targetSnapshot.published === undefined && row.status === 'MOVED' && row.targetInodeKey === targetSnapshot.inodeKey
+      ))) {
         try {
-          targetAudio = this.matchesTargetSnapshot(row.targetPath, targetSnapshot, batch.transferMode === 'COPY');
+          targetAudio = this.matchesTargetSnapshot(row.targetPath, targetSnapshot, batch.transferMode === 'COPY') &&
+            pathStat(this.fs, row.sourcePath)?.isFile() === true &&
+            this.isSafeRestoreTarget(row.targetPath, row.sourcePath, batch.targetRootPath);
         } catch {
           targetAudio = false;
         }
       }
-    } else if (targetStat?.isFile() && row.targetInodeKey && targetStat.size === row.fileSizeBytes) {
+    } else if (batch.transferMode === 'MOVE' && targetStat?.isFile() && row.targetInodeKey && targetStat.size === row.fileSizeBytes) {
       try {
         targetAudio = hasIdentity(row.targetInodeKey, this.fs.lstatBigintSync(row.targetPath));
         if (targetAudio && row.contentSha256) targetAudio = this.hashFile(row.targetPath) === row.contentSha256.toLowerCase();
@@ -448,14 +433,19 @@ export class LocalFileOpsService {
       }
     }
     const recoverableSidecar = sidecars.some((sidecar) => {
-      if (sidecar.status === 'RESTORED' || sidecar.status === 'PURGED') return false;
+      if (sidecar.status !== 'MOVED' && sidecar.status !== 'FAILED') return false;
       const stage = this.resolveOwnedStage(row, { sourcePath: sidecar.sourcePath, targetPath: sidecar.targetPath, sidecar });
       if (stage) return true;
       if (batch.transferMode !== 'MOVE') {
         const snapshot = sidecarTargetSnapshot(sidecar);
-        if (!snapshot) return false;
+        const owned = sidecar.targetPublished === true || (
+          sidecar.targetPublished === undefined && sidecar.status === 'MOVED'
+        );
+        if (!snapshot || !owned) return false;
         try {
-          return this.matchesTargetSnapshot(sidecar.targetPath, snapshot, batch.transferMode === 'COPY');
+          return this.matchesTargetSnapshot(sidecar.targetPath, snapshot, batch.transferMode === 'COPY') &&
+            pathStat(this.fs, sidecar.sourcePath)?.isFile() === true &&
+            this.isSafeRestoreTarget(sidecar.targetPath, sidecar.sourcePath, batch.targetRootPath);
         } catch {
           return false;
         }
@@ -753,28 +743,38 @@ export class LocalFileOpsService {
     return !verifyDigest || (snapshot.contentSha256 !== undefined && this.hashFile(targetPath) === snapshot.contentSha256);
   }
 
+  private isSafeRestoreTarget(targetPath: string, sourcePath: string, allowedRoot: string | null): boolean {
+    if (!allowedRoot) return false;
+    try {
+      const realRoot = this.fs.realpathSync(allowedRoot);
+      const realParent = this.fs.realpathSync(path.dirname(targetPath));
+      return (realParent === realRoot || isWithin(realRoot, realParent)) &&
+        !this.samePhysicalEntry(targetPath, sourcePath);
+    } catch {
+      return false;
+    }
+  }
+
   private unlinkVerifiedTarget(
     targetPath: string,
     snapshot: StoredTargetSnapshot,
     sourcePath: string,
-    sourceInodeKey: string | null,
+    allowedRoot: string | null,
     verifyDigest: boolean,
-  ): 'REMOVED' | 'CHANGED' | 'SOURCE_MISSING' | 'SOURCE_CHANGED' {
+  ): 'REMOVED' | 'CHANGED' | 'SOURCE_MISSING' | 'UNSAFE_PATH' {
     const before = pathStat(this.fs, targetPath);
     if (!before?.isFile() || before.size !== snapshot.fileSizeBytes || before.mtimeMs !== snapshot.modifiedAtMs) return 'CHANGED';
     const identityBefore = this.fs.lstatBigintSync(targetPath);
     if (!hasIdentity(snapshot.inodeKey, identityBefore)) return 'CHANGED';
     if (verifyDigest && (!snapshot.contentSha256 || this.hashFile(targetPath) !== snapshot.contentSha256)) return 'CHANGED';
-    const source = pathStat(this.fs, sourcePath);
-    if (!source?.isFile()) return 'SOURCE_MISSING';
-    const sourceIdentity = this.fs.lstatBigintSync(sourcePath);
-    if (!sourceInodeKey || !hasIdentity(sourceInodeKey, sourceIdentity)) return 'SOURCE_CHANGED';
+    if (!pathStat(this.fs, sourcePath)?.isFile()) return 'SOURCE_MISSING';
     const after = pathStat(this.fs, targetPath);
     const identityAfter = this.fs.lstatBigintSync(targetPath);
     if (
       !after?.isFile() || after.size !== snapshot.fileSizeBytes || after.mtimeMs !== snapshot.modifiedAtMs ||
       !sameFileIdentity(identityBefore, identityAfter) || !hasIdentity(snapshot.inodeKey, identityAfter)
     ) return 'CHANGED';
+    if (!this.isSafeRestoreTarget(targetPath, sourcePath, allowedRoot)) return 'UNSAFE_PATH';
     if (!pathStat(this.fs, sourcePath)?.isFile()) return 'SOURCE_MISSING';
     this.fs.unlinkSync(targetPath);
     return 'REMOVED';
@@ -1159,12 +1159,35 @@ export class LocalFileOpsService {
       fileSizeBytes: snapshot.size,
       modifiedAtMs: snapshot.modifiedAtMs,
       ...(snapshot.contentSha256 ? { contentSha256: snapshot.contentSha256 } : {}),
-      inodeKey: identityKey(snapshot.identity),
-    };
+    inodeKey: identityKey(snapshot.identity),
+    published: false,
+  };
     this.setItem(row, {
       ...(snapshot.contentSha256 ? { contentSha256: snapshot.contentSha256 } : {}),
-      targetInodeKey: stored.inodeKey,
       temporaryFilesJson: serializeTemporaryJournal(parseTemporaryFiles(row.temporaryFilesJson), stored),
+    });
+  }
+
+  private publishTargetSnapshot(itemId: string, identity: BigIntStats): void {
+    const row = this.ctx.db.select().from(localFileOpItems).where(eq(localFileOpItems.id, itemId)).get()!;
+    const snapshot = parseTargetSnapshot(row.temporaryFilesJson);
+    if (!snapshot || !hasIdentity(snapshot.inodeKey, identity)) return;
+    this.setItem(row, {
+      targetInodeKey: identityKey(identity),
+      temporaryFilesJson: serializeTemporaryJournal(parseTemporaryFiles(row.temporaryFilesJson), {
+        ...snapshot,
+        published: true,
+      }),
+    });
+  }
+
+  private clearPreparedTargetSnapshot(itemId: string): void {
+    const row = this.ctx.db.select().from(localFileOpItems).where(eq(localFileOpItems.id, itemId)).get()!;
+    const snapshot = parseTargetSnapshot(row.temporaryFilesJson);
+    if (!snapshot || snapshot.published) return;
+    this.setItem(row, {
+      targetInodeKey: null,
+      temporaryFilesJson: serializeTemporaryJournal(parseTemporaryFiles(row.temporaryFilesJson), null),
     });
   }
 
@@ -1177,6 +1200,31 @@ export class LocalFileOpsService {
     this.setItem(row, { sidecarsJson: JSON.stringify(sidecars) });
   }
 
+  private publishSidecarTargetSnapshot(itemId: string, sourcePath: string, identity: BigIntStats): void {
+    const row = this.ctx.db.select().from(localFileOpItems).where(eq(localFileOpItems.id, itemId)).get()!;
+    const sidecars = parseSidecars(row.sidecarsJson).map((sidecar) => sidecar.sourcePath === sourcePath &&
+      sidecar.targetIdentity === identityKey(identity)
+      ? { ...sidecar, targetPublished: true }
+      : sidecar);
+    this.persistSidecars(itemId, sidecars);
+  }
+
+  private clearPreparedSidecarSnapshot(itemId: string, sourcePath: string): void {
+    const row = this.ctx.db.select().from(localFileOpItems).where(eq(localFileOpItems.id, itemId)).get()!;
+    const sidecars = parseSidecars(row.sidecarsJson).map((sidecar) => {
+      if (sidecar.sourcePath !== sourcePath || sidecar.targetPublished) return sidecar;
+      return {
+        ...sidecar,
+        targetIdentity: undefined,
+        targetPublished: undefined,
+        fileSizeBytes: undefined,
+        modifiedAtMs: undefined,
+        contentSha256: undefined,
+      };
+    });
+    this.persistSidecars(itemId, sidecars);
+  }
+
   private persistSidecarTargetSnapshot(
     itemId: string,
     sourcePath: string,
@@ -1187,6 +1235,7 @@ export class LocalFileOpsService {
       ? {
           ...sidecar,
           targetIdentity: identityKey(snapshot.identity),
+          targetPublished: false,
           fileSizeBytes: snapshot.size,
           modifiedAtMs: snapshot.modifiedAtMs,
           ...(snapshot.contentSha256 ? { contentSha256: snapshot.contentSha256 } : {}),
@@ -1246,7 +1295,7 @@ export class LocalFileOpsService {
   }
 
   private samePhysicalEntry(leftPath: string, rightPath: string): boolean {
-    if (path.basename(leftPath) !== path.basename(rightPath)) return false;
+    if (path.basename(leftPath).normalize('NFC').toLowerCase() !== path.basename(rightPath).normalize('NFC').toLowerCase()) return false;
     try {
       const leftParent = this.fs.statBigintSync(path.dirname(leftPath));
       const rightParent = this.fs.statBigintSync(path.dirname(rightPath));
@@ -2028,6 +2077,7 @@ export class LocalFileOpsService {
           input.transferMode !== 'MOVE' || !this.samePhysicalEntry(existingTarget, sourcePath)
         )) return 'EXISTS';
         const expectedSource = pair.sidecar && input.transferMode === 'MOVE' ? undefined : sourceStat;
+        let publicationConfirmed = false;
         const options: MoveOptions = {
           ...(stagedPath ? { expectedSourceIdentity: stagedPath.identity } :
             input.transferMode !== 'MOVE' && pair.sourceIdentity ? { expectedSourceIdentity: pair.sourceIdentity } : {}),
@@ -2044,27 +2094,47 @@ export class LocalFileOpsService {
                 }
               },
           onPublished: (identity) => {
-            const latestRow = this.ctx.db.select().from(localFileOpItems)
-              .where(eq(localFileOpItems.id, unit.row.id)).get()!;
-            if (pair.sidecar) {
-              const sidecars = parseSidecars(latestRow.sidecarsJson).map((sidecar) =>
-                sidecar.sourcePath === pair.sidecar!.sourcePath
-                  ? { ...sidecar, targetIdentity: identityKey(identity) }
-                  : sidecar,
-              );
-              this.persistSidecars(unit.row.id, sidecars);
+            publicationConfirmed = true;
+            if (input.transferMode === 'MOVE') {
+              const latestRow = this.ctx.db.select().from(localFileOpItems)
+                .where(eq(localFileOpItems.id, unit.row.id)).get()!;
+              if (pair.sidecar) {
+                const sidecars = parseSidecars(latestRow.sidecarsJson).map((sidecar) =>
+                  sidecar.sourcePath === pair.sidecar!.sourcePath
+                    ? { ...sidecar, targetIdentity: identityKey(identity) }
+                    : sidecar,
+                );
+                this.persistSidecars(unit.row.id, sidecars);
+              } else {
+                this.setItem(latestRow, { targetInodeKey: identityKey(identity) });
+              }
+            } else if (pair.sidecar) {
+              this.publishSidecarTargetSnapshot(unit.row.id, pair.sidecar.sourcePath, identity);
             } else {
-              this.setItem(latestRow, { targetInodeKey: identityKey(identity) });
+              this.publishTargetSnapshot(unit.row.id, identity);
             }
           },
           onTemporaryOwned: (ownership) => this.persistTemporaryOwnership(unit.row.id, ownership),
           onTemporaryRemoved: (temporaryPath) => this.removeTemporaryOwnership(unit.row.id, temporaryPath),
         };
-        const result = input.transferMode === 'MOVE'
-          ? this.moveNoReplace(sourcePath, pair.targetPath, expectedSource, options)
-          : input.transferMode === 'COPY'
-            ? this.copyNoReplace(sourcePath, pair.targetPath, expectedSource, options)
-            : this.hardlinkNoReplace(sourcePath, pair.targetPath, expectedSource, options);
+        let result: MoveNoReplaceResult;
+        try {
+          result = input.transferMode === 'MOVE'
+            ? this.moveNoReplace(sourcePath, pair.targetPath, expectedSource, options)
+            : input.transferMode === 'COPY'
+              ? this.copyNoReplace(sourcePath, pair.targetPath, expectedSource, options)
+              : this.hardlinkNoReplace(sourcePath, pair.targetPath, expectedSource, options);
+        } catch (error) {
+          if (input.transferMode !== 'MOVE' && !publicationConfirmed) {
+            if (pair.sidecar) this.clearPreparedSidecarSnapshot(unit.row.id, pair.sidecar.sourcePath);
+            else this.clearPreparedTargetSnapshot(unit.row.id);
+          }
+          throw error;
+        }
+        if (input.transferMode !== 'MOVE' && !publicationConfirmed) {
+          if (pair.sidecar) this.clearPreparedSidecarSnapshot(unit.row.id, pair.sidecar.sourcePath);
+          else this.clearPreparedTargetSnapshot(unit.row.id);
+        }
         if (result === 'MOVED' && path.basename(sourcePath).startsWith('.tunesync.stage.')) {
           this.removeTemporaryOwnership(unit.row.id, sourcePath);
         }
@@ -2344,9 +2414,30 @@ export class LocalFileOpsService {
     item: ItemRow,
     warnings: Set<string>,
   ): StoredSidecar[] {
-    return parseSidecars(item.sidecarsJson).map((sidecar) => {
+    return parseSidecars(item.sidecarsJson).map((record) => {
+      const sidecar = batch.transferMode !== 'MOVE' && record.status === 'PENDING' && record.targetPublished === undefined
+        ? { ...record, targetPublished: false }
+        : record;
       if (sidecar.status !== 'PENDING' && sidecar.status !== 'MOVED') return sidecar;
       try {
+        const target = pathStat(this.fs, sidecar.targetPath);
+        if (batch.transferMode !== 'MOVE') {
+          if (!target) return { ...sidecar, status: 'SKIPPED' };
+          if (target.isFile() && batch.transferMode === 'COPY') {
+            const digest = sidecar.contentSha256;
+            if (typeof sidecar.fileSizeBytes === 'number' && digest && target.size === sidecar.fileSizeBytes &&
+              this.hashFile(sidecar.targetPath) === digest.toLowerCase()) return { ...sidecar, status: 'MOVED' };
+          } else if (target.isFile() && batch.transferMode === 'HARDLINK') {
+            const expectedIdentity = sidecar.targetIdentity ?? sidecar.sourceIdentity;
+            if (expectedIdentity && hasIdentity(expectedIdentity, this.fs.lstatBigintSync(sidecar.targetPath))) {
+              return { ...sidecar, status: 'MOVED' };
+            }
+          }
+          warnings.add(batch.transferMode === 'COPY'
+            ? `Startup reconciliation found a copied Sidecar target with an incorrect snapshot; the file was preserved for review: ${path.basename(sidecar.targetPath)}.`
+            : `Startup reconciliation found a hardlink Sidecar target with an incorrect inode or snapshot; the file was preserved for review: ${path.basename(sidecar.targetPath)}.`);
+          return { ...sidecar, status: 'FAILED' };
+        }
         const ownedStage = parseTemporaryFiles(item.temporaryFilesJson).find((entry) =>
           path.basename(entry.path).startsWith('.tunesync.stage.') &&
           path.resolve(entry.sourcePath) === path.resolve(sidecar.sourcePath) &&
@@ -2358,7 +2449,6 @@ export class LocalFileOpsService {
           return { ...sidecar, status: 'FAILED' };
         }
         const source = pathStat(this.fs, sidecar.sourcePath);
-        const target = pathStat(this.fs, sidecar.targetPath);
         if (batch.transferMode === 'MOVE') {
           if (target?.isFile() && !source) {
             const targetIdentity = this.fs.lstatBigintSync(sidecar.targetPath);
@@ -2388,15 +2478,7 @@ export class LocalFileOpsService {
           warnings.add(`启动对账无法验证伴随文件：${path.basename(sidecar.targetPath)}`);
           return { ...sidecar, status: 'FAILED' };
         }
-        if (!target) return { ...sidecar, status: 'SKIPPED' };
-        const snapshot = sidecarTargetSnapshot(sidecar);
-        if (target.isFile() && snapshot && this.matchesTargetSnapshot(sidecar.targetPath, snapshot, batch.transferMode === 'COPY')) {
-          return { ...sidecar, status: 'MOVED' };
-        }
-        warnings.add(batch.transferMode === 'COPY'
-          ? `Startup reconciliation found a copied Sidecar target with an incorrect snapshot; the file was preserved for review: ${path.basename(sidecar.targetPath)}.`
-          : `Startup reconciliation found a hardlink Sidecar target with an incorrect inode or snapshot; the file was preserved for review: ${path.basename(sidecar.targetPath)}.`);
-        return { ...sidecar, status: 'FAILED' };
+        return sidecar;
       } catch {
         warnings.add(`Startup reconciliation could not verify a Sidecar target; the file was preserved for review: ${path.basename(sidecar.targetPath)}.`);
         return { ...sidecar, status: 'FAILED' };
@@ -2410,7 +2492,39 @@ export class LocalFileOpsService {
     warnings: Set<string>,
     folder: FolderRow | undefined,
   ): { status: 'MOVED' | 'SKIPPED' | 'FAILED'; message: string | null } {
+    if (batch.transferMode !== 'MOVE') {
+      const snapshot = this.targetSnapshot(item);
+      if (snapshot && snapshot.published === undefined) {
+        this.setItem(item, {
+          temporaryFilesJson: serializeTemporaryJournal(parseTemporaryFiles(item.temporaryFilesJson), {
+            ...snapshot,
+            published: false,
+          }),
+        });
+      }
+    }
     try {
+      if (batch.transferMode !== 'MOVE') {
+        const target = pathStat(this.fs, item.targetPath);
+        if (!target) return { status: 'SKIPPED', message: null };
+        const snapshot = this.targetSnapshot(item);
+        if (target.isFile() && batch.transferMode === 'COPY') {
+          const expectedDigest = item.contentSha256 ?? snapshot?.contentSha256;
+          if (target.size === item.fileSizeBytes && expectedDigest && this.hashFile(item.targetPath) === expectedDigest.toLowerCase()) {
+            return { status: 'MOVED', message: null };
+          }
+        } else if (target.isFile() && batch.transferMode === 'HARDLINK') {
+          const expectedIdentity = item.targetInodeKey ?? snapshot?.inodeKey ?? item.inodeKey ?? undefined;
+          if (expectedIdentity && hasIdentity(expectedIdentity, this.fs.lstatBigintSync(item.targetPath))) {
+            return { status: 'MOVED', message: null };
+          }
+        }
+        const message = batch.transferMode === 'COPY'
+          ? 'Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.'
+          : 'Startup reconciliation found a hardlink target with an incorrect inode, size, or modification time; the file was preserved for review.';
+        warnings.add(message);
+        return { status: 'FAILED', message };
+      }
       const source = pathStat(this.fs, item.sourcePath);
       const target = pathStat(this.fs, item.targetPath);
       if (batch.transferMode === 'MOVE') {
@@ -2500,16 +2614,7 @@ export class LocalFileOpsService {
         warnings.add(message);
         return { status: 'FAILED', message };
       }
-      if (!target) return { status: 'SKIPPED', message: null };
-      const snapshot = this.targetSnapshot(item);
-      if (target.isFile() && snapshot && this.matchesTargetSnapshot(item.targetPath, snapshot, batch.transferMode === 'COPY')) {
-        return { status: 'MOVED', message: null };
-      }
-      const message = batch.transferMode === 'COPY'
-        ? 'Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.'
-        : 'Startup reconciliation found a hardlink target with an incorrect inode, size, or modification time; the file was preserved for review.';
-      warnings.add(message);
-      return { status: 'FAILED', message };
+      return { status: 'FAILED', message: null };
     } catch (error) {
       const message = batch.transferMode === 'MOVE'
         ? `启动对账读取文件失败（${errorCode(error) ?? 'UNKNOWN'}），已保留供人工核查。`
@@ -2688,12 +2793,19 @@ export class LocalFileOpsService {
     for (const row of selectedItems) {
       const sidecars = parseSidecars(row.sidecarsJson);
       const audioSnapshot = this.targetSnapshot(row);
-      const hasSidecarSnapshot = sidecars.some((sidecar) => sidecarTargetSnapshot(sidecar) !== null);
-      if (row.status !== 'MOVED' && !audioSnapshot && !hasSidecarSnapshot &&
-        !sidecars.some((sidecar) => sidecar.status === 'MOVED')) continue;
+      const audioActionable = (row.status === 'MOVED' || row.status === 'FAILED') && audioSnapshot !== null && (
+        audioSnapshot.published === true || (
+          audioSnapshot.published === undefined && row.status === 'MOVED' && row.targetInodeKey === audioSnapshot.inodeKey
+        )
+      );
+      if (!audioActionable && !sidecars.some((sidecar) => {
+        const snapshot = sidecarTargetSnapshot(sidecar);
+        return (sidecar.status === 'MOVED' || sidecar.status === 'FAILED') && snapshot !== null &&
+          (sidecar.targetPublished === true || (sidecar.targetPublished === undefined && sidecar.status === 'MOVED'));
+      })) continue;
       const messages: string[] = [];
       let audioStatus = row.status;
-      if (row.status === 'MOVED' || audioSnapshot) {
+      if (audioActionable) {
         try {
           const target = pathStat(this.fs, row.targetPath);
         if (!target) {
@@ -2707,14 +2819,10 @@ export class LocalFileOpsService {
             messages.push(transferMode === 'COPY'
               ? 'The source file is missing; the copied target was left in place.'
               : 'The source file is missing; the hardlink was left in place.');
-          } else if (!row.inodeKey || !hasIdentity(row.inodeKey, this.fs.lstatBigintSync(row.sourcePath))) {
-            messages.push(transferMode === 'COPY'
-              ? 'The source file changed after organize; the copied target was left in place.'
-              : 'The source file changed after organize; the hardlink was left in place.');
           } else {
             const snapshot = this.targetSnapshot(row);
             const outcome = snapshot
-              ? this.unlinkVerifiedTarget(row.targetPath, snapshot, row.sourcePath, row.inodeKey, transferMode === 'COPY')
+              ? this.unlinkVerifiedTarget(row.targetPath, snapshot, row.sourcePath, batch.targetRootPath, transferMode === 'COPY')
               : 'CHANGED';
             if (outcome === 'REMOVED') {
               audioStatus = 'RESTORED';
@@ -2728,10 +2836,8 @@ export class LocalFileOpsService {
               messages.push(transferMode === 'COPY'
                 ? 'The source file is missing; the copied target was left in place.'
                 : 'The source file is missing; the hardlink was left in place.');
-            } else if (outcome === 'SOURCE_CHANGED') {
-              messages.push(transferMode === 'COPY'
-                ? 'The source file changed after organize; the copied target was left in place.'
-                : 'The source file changed after organize; the hardlink was left in place.');
+            } else if (outcome === 'UNSAFE_PATH') {
+              messages.push('The target path is unsafe to remove; it was left in place.');
             } else {
               messages.push(transferMode === 'COPY'
                 ? 'The copied target no longer matches its recorded snapshot; it was left in place.'
@@ -2747,7 +2853,11 @@ export class LocalFileOpsService {
       const updatedSidecars = [...sidecars];
       for (let index = 0; index < sidecars.length; index += 1) {
         const sidecar = sidecars[index]!;
-        if (sidecar.status !== 'MOVED' && !sidecarTargetSnapshot(sidecar)) continue;
+        const sidecarSnapshot = sidecarTargetSnapshot(sidecar);
+        if (
+          (sidecar.status !== 'MOVED' && sidecar.status !== 'FAILED') || !sidecarSnapshot ||
+          !(sidecar.targetPublished === true || (sidecar.targetPublished === undefined && sidecar.status === 'MOVED'))
+        ) continue;
         try {
           const target = pathStat(this.fs, sidecar.targetPath);
           if (!target) {
@@ -2761,15 +2871,8 @@ export class LocalFileOpsService {
               : `The Sidecar source is missing; its hardlink was left in place: ${path.basename(sidecar.sourcePath)}.`);
             continue;
           }
-          if (!sidecar.sourceIdentity || !hasIdentity(sidecar.sourceIdentity, this.fs.lstatBigintSync(sidecar.sourcePath))) {
-            messages.push(transferMode === 'COPY'
-              ? `The Sidecar source changed after organize; its copied target was left in place: ${path.basename(sidecar.sourcePath)}.`
-              : `The Sidecar source changed after organize; its hardlink was left in place: ${path.basename(sidecar.sourcePath)}.`);
-            continue;
-          }
-          const snapshot = sidecarTargetSnapshot(sidecar);
-          const outcome = snapshot
-            ? this.unlinkVerifiedTarget(sidecar.targetPath, snapshot, sidecar.sourcePath, sidecar.sourceIdentity ?? null, transferMode === 'COPY')
+          const outcome = sidecarSnapshot
+            ? this.unlinkVerifiedTarget(sidecar.targetPath, sidecarSnapshot, sidecar.sourcePath, batch.targetRootPath, transferMode === 'COPY')
             : 'CHANGED';
           if (outcome === 'REMOVED') {
             updatedSidecars[index] = { ...sidecar, status: 'RESTORED' };
@@ -2780,10 +2883,8 @@ export class LocalFileOpsService {
             messages.push(transferMode === 'COPY'
               ? `The Sidecar source is missing; its copied target was left in place: ${path.basename(sidecar.sourcePath)}.`
               : `The Sidecar source is missing; its hardlink was left in place: ${path.basename(sidecar.sourcePath)}.`);
-          } else if (outcome === 'SOURCE_CHANGED') {
-            messages.push(transferMode === 'COPY'
-              ? `The Sidecar source changed after organize; its copied target was left in place: ${path.basename(sidecar.sourcePath)}.`
-              : `The Sidecar source changed after organize; its hardlink was left in place: ${path.basename(sidecar.sourcePath)}.`);
+          } else if (outcome === 'UNSAFE_PATH') {
+            messages.push('The target path is unsafe to remove; it was left in place.');
           } else {
             messages.push(transferMode === 'COPY'
               ? `The copied Sidecar no longer matches its recorded snapshot; it was left in place: ${path.basename(sidecar.sourcePath)}.`

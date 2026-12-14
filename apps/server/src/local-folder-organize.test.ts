@@ -350,7 +350,7 @@ describe('local folder organize HTTP API', () => {
     },
   );
 
-  it('preflights hardlinks by actual source parent and reports unsupported links without fallback', async () => {
+  it('preflights each selected hardlink against its rendered destination and reports unsupported links without fallback', async () => {
     const dataDir = tempDir('tunesync-organize-hardlink-preflight-');
     const musicRoot = path.join(dataDir, 'music');
     const targetRoot = path.join(dataDir, 'organized');
@@ -358,10 +358,8 @@ describe('local folder organize HTTP API', () => {
     fs.mkdirSync(targetRoot);
     fs.writeFileSync(path.join(musicRoot, 'one.flac'), taggedFlac('One'));
     fs.writeFileSync(path.join(musicRoot, 'two.flac'), taggedFlac('Two'));
-    let probeLinkAttempts = 0;
     const unsupportedFs: Partial<LocalFileSystemAdapter> = {
       linkSync: () => {
-        probeLinkAttempts += 1;
         throw Object.assign(new Error('hardlinks unavailable'), { code: 'EPERM' });
       },
     };
@@ -379,7 +377,6 @@ describe('local folder organize HTTP API', () => {
     expect(unsupported.items.every(
       (item) => item.reason === 'The target filesystem does not permit hardlinks (EPERM).',
     )).toBe(true);
-    expect(probeLinkAttempts).toBe(1);
     expect(fs.readdirSync(musicRoot).sort()).toEqual(['one.flac', 'two.flac']);
     expect(fs.readdirSync(targetRoot)).toEqual([]);
     expect(fs.existsSync(path.join(targetRoot, 'One.flac'))).toBe(false);
@@ -388,19 +385,20 @@ describe('local folder organize HTTP API', () => {
     const crossMountDataDir = tempDir('tunesync-organize-hardlink-cross-mount-');
     const crossMusicRoot = path.join(crossMountDataDir, 'music');
     const crossTargetRoot = path.join(crossMountDataDir, 'organized');
+    const crossTargetDirectory = path.join(crossTargetRoot, 'Album');
     fs.mkdirSync(crossMusicRoot);
-    fs.mkdirSync(crossTargetRoot);
+    fs.mkdirSync(crossTargetDirectory, { recursive: true });
     fs.writeFileSync(path.join(crossMusicRoot, 'cross.flac'), taggedFlac('Cross'));
     const crossMountFs: Partial<LocalFileSystemAdapter> = {
       statSync: (filePath) => {
         const stats = fs.statSync(filePath);
-        return path.resolve(String(filePath)) === path.resolve(crossTargetRoot)
+        return path.resolve(String(filePath)) === path.resolve(crossTargetDirectory)
           ? Object.assign(stats, { dev: stats.dev + 1 })
           : stats;
       },
       statBigintSync: (filePath) => {
         const stats = fs.statSync(filePath, { bigint: true });
-        return path.resolve(String(filePath)) === path.resolve(crossTargetRoot)
+        return path.resolve(String(filePath)) === path.resolve(crossTargetDirectory)
           ? Object.assign(stats, { dev: stats.dev + 1n })
           : stats;
       },
@@ -412,7 +410,7 @@ describe('local folder organize HTTP API', () => {
       folderIds: [crossFolderId],
       locationMode: 'CONSOLIDATE',
       targetRootPath: crossTargetRoot,
-      template: '<Title>',
+      template: 'Album/<Title>',
       transferMode: 'HARDLINK',
     });
     expect(crossMount.items[0]).toMatchObject({
@@ -420,6 +418,48 @@ describe('local folder organize HTTP API', () => {
       reason: 'Source and target are on different filesystems.',
     });
     expect(fs.existsSync(path.join(crossTargetRoot, 'Cross.flac'))).toBe(false);
+  });
+
+  it.each([
+    { blockedSource: 'Song.flac', expectedStatus: 'UNSUPPORTED_HARDLINK' },
+    { blockedSource: 'cover.jpg', expectedStatus: 'READY' },
+  ])('checks the selected source file even when an unrelated cover has different link permissions', async ({ blockedSource, expectedStatus }) => {
+    const dataDir = tempDir('tunesync-organize-hardlink-selected-source-');
+    const musicRoot = path.join(dataDir, 'music');
+    const targetRoot = path.join(dataDir, 'organized');
+    fs.mkdirSync(musicRoot, { recursive: true });
+    fs.mkdirSync(targetRoot);
+    fs.writeFileSync(path.join(musicRoot, 'cover.jpg'), Buffer.from('cover'));
+    fs.writeFileSync(path.join(musicRoot, 'Song.flac'), taggedFlac('Song'));
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      readdirSync: (directory) => path.resolve(String(directory)) === path.resolve(musicRoot)
+        ? ['cover.jpg', 'Song.flac']
+        : fs.readdirSync(String(directory)),
+      linkSync: (sourcePath, targetPath) => {
+        if (path.basename(String(sourcePath)) === blockedSource) {
+          throw Object.assign(new Error('hardlinks unavailable for this source'), { code: 'EPERM' });
+        }
+        fs.linkSync(sourcePath, targetPath);
+      },
+    };
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db'), fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+
+    const preview = await previewOrganize(bundle, {
+      folderIds: [folderId],
+      locationMode: 'CONSOLIDATE',
+      targetRootPath: targetRoot,
+      template: '<Title>',
+      transferMode: 'HARDLINK',
+    });
+
+    expect(preview.items[0]?.status).toBe(expectedStatus);
+    if (expectedStatus === 'UNSUPPORTED_HARDLINK') {
+      expect(preview.items[0]?.reason).toBe('The target filesystem does not permit hardlinks (EPERM).');
+    }
+    expect(fs.readdirSync(targetRoot)).toEqual([]);
+    expect(fs.readdirSync(musicRoot).sort()).toEqual(['Song.flac', 'cover.jpg']);
   });
 
   it('rejects a Copy execution when its preview target becomes occupied', async () => {

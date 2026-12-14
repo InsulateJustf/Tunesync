@@ -1171,17 +1171,18 @@ const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
   'Startup reconciliation found both the original file and its published target; neither was removed.': '启动对账发现原文件与已落位目标同时存在，未删除任一文件。',
   'IN_PLACE organization only supports MOVE transfer mode': '原地整理仅支持 MOVE 传输方式',
   'Source and target are on different filesystems.': '源目录与目标目录位于不同文件系统。',
-  'No regular source file is available for a hardlink probe.': '没有可用于硬链接探测的普通源文件。',
+  'The source changed during the copy; both source and target were retained.': '复制期间源文件发生变化；已保留源文件和目标文件。',
+  'The target path is unsafe to remove; it was left in place.': '目标路径不适合安全删除，已保留原位。',
+  'The selected source path is not a regular file.': '所选源路径不是普通文件。',
   'The target already exists; no file was overwritten.': '目标路径已存在，未覆盖任何文件。',
   'The source track changed or disappeared after preview; no file was transferred.': '预览后源曲目已变化或消失，未执行传输。',
   'A source or target file disappeared during transfer.': '传输期间源文件或目标文件已消失。',
   'A disk I/O error interrupted the transfer; original files were preserved.': '磁盘 I/O 错误中断了传输，已保留原始文件。',
-  'The source file changed after organize; the copied target was left in place.': '整理后源文件发生变化，已保留复制目标。',
-  'The source file changed after organize; the hardlink was left in place.': '整理后源文件发生变化，已保留硬链接。',
   'The copied target changed before transfer completed; both paths were retained.': '复制目标在传输完成前发生变化，已保留两边路径。',
   'The source changed during hardlink creation; both paths were retained.': '创建硬链接期间源文件发生变化，已保留两边路径。',
   'The hardlink target changed before transfer completed; both paths were retained.': '硬链接目标在传输完成前发生变化，已保留两边路径。',
   'The source file is missing; the copied target was left in place.': '源文件已缺失，保留了复制目标。',
+  'The selected source file could not be inspected (EACCES).': '无法检查所选源文件（EACCES）。',
   'The source file is missing; the hardlink was left in place.': '源文件已缺失，保留了硬链接。',
   'The copied target no longer matches its recorded snapshot; it was left in place.': '复制目标已不符合记录的文件快照，已保留原位。',
   'The hardlink no longer matches the recorded source inode; it was left in place.': '硬链接已不再指向记录的源 inode，已保留原位。',
@@ -1226,14 +1227,12 @@ export function localizeAlertMessage(
           : `伴随文件传输失败：${failurePath}（${failureCode}）。`,
     );
     return text
-      .replace(/The source directory could not be inspected \(([^)]+)\)\./g, '无法检查源目录（$1）。')
+      .replace(/The selected source file could not be inspected \(([^)]+)\)\./g, '无法检查所选源文件（$1）。')
       .replace(/The target directory could not be inspected \(([^)]+)\)\./g, '无法检查目标目录（$1）。')
       .replace(/The target filesystem does not permit hardlinks \(([^)]+)\)\./g, '目标文件系统不允许创建硬链接（$1）。')
       .replace(/The hardlink probe file could not be removed \(([^)]+)\)\./g, '无法删除硬链接探测文件（$1）。')
       .replace(/The filesystem does not permit hardlinks \(([^)]+)\)\./g, '文件系统不允许创建硬链接（$1）。')
       .replace(/The target filesystem cannot publish the verified copy without risking an overwrite \(([^)]+)\)\./g, '目标文件系统无法在避免覆盖风险的情况下安全落位已校验副本（$1）。')
-      .replace(/The Sidecar source changed after organize; its copied target was left in place: (.+?)\.(?=;|$)/g, '整理后伴随文件源发生变化，已保留复制目标：$1。')
-      .replace(/The Sidecar source changed after organize; its hardlink was left in place: (.+?)\.(?=;|$)/g, '整理后伴随文件源发生变化，已保留硬链接：$1。')
       .replace(/Transfer failed \(([^)]+)\): ([^;]+)/g, '传输失败（$1）：$2')
       .replace(/The track (copy|hardlink) failed \(([^)]+)\)\./g, (_match, mode: string, result: string) =>
         `曲目${mode === 'copy' ? '复制' : '硬链接'}失败（${result}）。`)

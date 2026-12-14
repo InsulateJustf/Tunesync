@@ -205,11 +205,10 @@ export class LocalFolderOrganizeService {
     const hardlinkPreflight = new Map<string, { supported: boolean; reason: string | null }>();
     if (input.transferMode === 'HARDLINK' && targetRootPath) {
       for (const candidate of candidates) {
-        const sourceDirectory = path.dirname(candidate.item.sourcePath);
-        const directoryKey = path.resolve(sourceDirectory).normalize('NFC');
-        if (!hardlinkPreflight.has(directoryKey)) {
-          hardlinkPreflight.set(directoryKey, this.fileOps.probeHardlink(sourceDirectory, targetRootPath));
-        }
+        hardlinkPreflight.set(candidate.item.trackId, this.fileOps.probeHardlink(
+          candidate.item.sourcePath,
+          path.dirname(candidate.item.targetPath),
+        ));
       }
     }
 
@@ -227,13 +226,9 @@ export class LocalFolderOrganizeService {
       if (input.skipMissingCoreTags && !candidate.track.hasEmbeddedTags) {
         candidate.item.status = 'SKIPPED_MISSING_TAGS';
         candidate.item.reason = 'The track has no embedded Core Tags.';
-      } else if (input.transferMode === 'HARDLINK' && !hardlinkPreflight.get(
-        path.resolve(path.dirname(candidate.item.sourcePath)).normalize('NFC'),
-      )?.supported) {
+      } else if (input.transferMode === 'HARDLINK' && !hardlinkPreflight.get(candidate.item.trackId)?.supported) {
         candidate.item.status = 'UNSUPPORTED_HARDLINK';
-        candidate.item.reason = hardlinkPreflight.get(
-          path.resolve(path.dirname(candidate.item.sourcePath)).normalize('NFC'),
-        )?.reason ?? 'Hardlink is not supported from this source directory to the target root.';
+        candidate.item.reason = hardlinkPreflight.get(candidate.item.trackId)?.reason ?? 'Hardlink is not supported from this source directory to the target root.';
       } else if (
         input.transferMode === 'MOVE' &&
         path.resolve(candidate.item.sourcePath) === path.resolve(candidate.targetPath)
