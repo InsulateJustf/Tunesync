@@ -1732,7 +1732,7 @@ const LocalFolderOrganizeBaseSchema = z.object({
     'Tracks must be unique',
   ).optional(),
   locationMode: z.enum(['IN_PLACE', 'CONSOLIDATE']).default('IN_PLACE'),
-  transferMode: z.literal('MOVE').default('MOVE'),
+  transferMode: z.enum(['MOVE', 'COPY', 'HARDLINK']).default('MOVE'),
   targetRootPath: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')).optional(),
   template: z.string().trim().min(1).max(2000).default('<AlbumArtist>/<Album>/<Track> - <Title>'),
   conflictPolicy: z.enum(['SKIP', 'APPEND_SUFFIX']).default('SKIP'),
@@ -1748,6 +1748,13 @@ function refineOrganizeLocation(
       code: z.ZodIssueCode.custom,
       path: ['targetRootPath'],
       message: 'targetRootPath is required for CONSOLIDATE mode',
+    });
+  }
+  if (input.locationMode === 'IN_PLACE' && input.transferMode !== 'MOVE') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['transferMode'],
+      message: 'IN_PLACE organization only supports MOVE transfer mode',
     });
   }
 }
