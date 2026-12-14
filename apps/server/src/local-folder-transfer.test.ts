@@ -970,7 +970,8 @@ describe('local folder transfer HTTP API', () => {
     const targetRoot = path.join(dataDir, 'target');
     fs.mkdirSync(sourceDirectory, { recursive: true });
     fs.mkdirSync(targetRoot);
-    for (const name of ['valid', 'missing']) {
+    const names = transferMode === 'HARDLINK' ? ['valid', 'missing', 'truncated'] : ['valid', 'missing'];
+    for (const name of names) {
       fs.writeFileSync(path.join(sourceDirectory, `${name}.flac`), taggedFlac(name));
       fs.writeFileSync(path.join(sourceDirectory, `${name}.lrc`), Buffer.from(`${name} lyric`));
     }
@@ -981,10 +982,10 @@ describe('local folder transfer HTTP API', () => {
     const now = Date.now();
     bundle.ctx.db.insert(localFileOpBatches).values({
       id: batchId, kind: 'ORGANIZE_RENAME', transferMode, status: 'RUNNING', targetRootPath: targetRoot,
-      optionsJson: '{}', warningsJson: '[]', totalItems: 2, movedCount: 0, skippedCount: 0,
+      optionsJson: '{}', warningsJson: '[]', totalItems: names.length, movedCount: 0, skippedCount: 0,
       failedCount: 0, restoredCount: 0, purgedCount: 0, createdAt: now, finishedAt: null,
     }).run();
-    for (const name of ['valid', 'missing']) {
+    for (const name of names) {
       const sourcePath = path.join(sourceDirectory, `${name}.flac`);
       const sourceSidecarPath = path.join(sourceDirectory, `${name}.lrc`);
       const targetPath = path.join(targetRoot, `${name}.flac`);
@@ -997,7 +998,7 @@ describe('local folder transfer HTTP API', () => {
       const sidecarDigest = crypto.createHash('sha256').update(sidecarBytes).digest('hex');
       let targetIdentity = `${sourceIdentity.dev}:${sourceIdentity.ino}`;
       let targetSidecarIdentity = `${sidecarIdentity.dev}:${sidecarIdentity.ino}`;
-      if (name === 'valid') {
+      if (name !== 'missing') {
         if (transferMode === 'COPY') {
           fs.copyFileSync(sourcePath, targetPath);
           fs.copyFileSync(sourceSidecarPath, targetSidecarPath);
@@ -1008,6 +1009,10 @@ describe('local folder transfer HTTP API', () => {
         } else {
           fs.linkSync(sourcePath, targetPath);
           fs.linkSync(sourceSidecarPath, targetSidecarPath);
+          if (name === 'truncated') {
+            fs.truncateSync(targetPath, bytes.length - 1);
+            fs.truncateSync(targetSidecarPath, sidecarBytes.length - 1);
+          }
         }
       }
       bundle.ctx.db.insert(localFileOpItems).values({
@@ -1037,6 +1042,10 @@ describe('local folder transfer HTTP API', () => {
     const items = response.json().items as Array<{ sourcePath: string; status: string; sidecars: Array<{ status: string }> }>;
     expect(items.find((item) => item.sourcePath.endsWith('valid.flac'))).toMatchObject({ status: 'MOVED', sidecars: [{ status: 'MOVED' }] });
     expect(items.find((item) => item.sourcePath.endsWith('missing.flac'))).toMatchObject({ status: 'SKIPPED', sidecars: [{ status: 'SKIPPED' }] });
+    if (transferMode === 'HARDLINK') {
+      expect(items.find((item) => item.sourcePath.endsWith('truncated.flac')))
+        .toMatchObject({ status: 'FAILED', sidecars: [{ status: 'FAILED' }] });
+    }
   });
 
   it('reconciles completed, damaged, and absent Copy and Hardlink targets at startup', async () => {
