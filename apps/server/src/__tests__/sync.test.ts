@@ -171,30 +171,6 @@ describe('L1 Version Classifier (Live vs Studio)', () => {
     expect(res.versionType).toBe('STUDIO');
   });
 
-  it('classifies a trailing Live label while preserving known song titles', () => {
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-3', title: 'How Do I Live', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('STUDIO');
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-4', title: 'How Do I Live (Live)', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('LIVE');
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-5', title: 'Where I Live', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('STUDIO');
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-6', title: 'I Live', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('STUDIO');
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-7', title: 'We Live', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('STUDIO');
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-1', title: 'Signal Live', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('LIVE');
-    expect(classifyTrackByRules({
-      platform: 'spotify', trackId: 'live-2', title: 'Long Live', artists: ['Artist'], album: 'Songs',
-    }).versionType).toBe('STUDIO');
-  });
-
   it('detects instrumental and remix tracks and cleans noisy titles', () => {
     expect(
       classifyTrackByRules({

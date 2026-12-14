@@ -11,6 +11,7 @@ import type {
   LocalMusicFolderDto,
 } from '@tunesync/shared';
 import { api } from '../api';
+import { formatSizeBytes } from '../lib/format';
 import { localizeAlertMessage, useI18n, type TranslationKey } from '../lib/i18n';
 import { AlertBanner, Button, Modal, Pill, Switch, type SelectOption } from './ui';
 
@@ -43,13 +44,6 @@ const SCOPE_KEYS: Record<LocalFolderDedupScope, TranslationKey> = {
   CROSS_FOLDER: 'localFolders.dedup.scope.CROSS_FOLDER',
   INTRA_FOLDER: 'localFolders.dedup.scope.INTRA_FOLDER',
 };
-
-function formatSizeBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function initialSelections(result: LocalFolderDedupScanResultDto): Record<string, GroupSelection> {
   const selections: Record<string, GroupSelection> = {};

@@ -357,6 +357,69 @@ describe('local folder quarantine HTTP API', () => {
     }
   });
 
+  it('preserves a replacement audio file during Purge', async () => {
+    const fixture = await createQuarantineFixture();
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      const item = quarantine.json().items[0];
+      const replacement = `${item.targetPath}.replacement`;
+      const replacementBytes = buildFlac('Replacement track');
+      fs.writeFileSync(replacement, replacementBytes);
+      fs.renameSync(replacement, item.targetPath);
+
+      const purge = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      expect(purge.statusCode, purge.body).toBe(200);
+      expect(purge.json().items[0]).toMatchObject({
+        status: 'MOVED',
+        errorMessage: '隔离音频文件已被替换或修改，未执行彻底清除。',
+      });
+      expect(purge.json().batch.purgedCount).toBe(0);
+      expect(purge.json().batch.warnings).toContain('隔离音频文件已被替换或修改，未执行彻底清除。');
+      expect(fs.readFileSync(item.targetPath)).toEqual(replacementBytes);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
+  it('preserves a replacement Sidecar during Purge', async () => {
+    const fixture = await createQuarantineFixture();
+    const sidecarPath = path.join(fixture.duplicateAlbum, 'signal.lrc');
+    fs.writeFileSync(sidecarPath, Buffer.from('original lyric'));
+    try {
+      const quarantine = await fixture.bundle.app.inject({
+        method: 'POST', url: '/api/local-folders/dedup/quarantine', payload: fixture.payload,
+      });
+      expect(quarantine.statusCode, quarantine.body).toBe(200);
+      const item = quarantine.json().items[0];
+      const targetSidecar = item.sidecars[0].targetPath;
+      const replacement = `${targetSidecar}.replacement`;
+      const replacementBytes = Buffer.from('replacement lyric');
+      fs.writeFileSync(replacement, replacementBytes);
+      fs.renameSync(replacement, targetSidecar);
+
+      const purge = await fixture.bundle.app.inject({
+        method: 'POST', url: `/api/local-folders/operations/${quarantine.json().batch.id}/purge`,
+        payload: { confirm: true, itemIds: [item.id] },
+      });
+      const warning = '隔离伴随文件已被替换或修改，未执行彻底清除：signal.lrc';
+      expect(purge.statusCode, purge.body).toBe(200);
+      expect(purge.json().items[0].sidecars).toMatchObject([{ status: 'MOVED' }]);
+      expect(purge.json().items[0].errorMessage).toContain(warning);
+      expect(purge.json().batch.warnings).toContain(warning);
+      expect(fs.readFileSync(targetSidecar)).toEqual(replacementBytes);
+      expect(fs.existsSync(item.targetPath)).toBe(false);
+      expect(purge.json().batch.purgedCount).toBe(1);
+    } finally {
+      await fixture.bundle.app.close();
+    }
+  });
+
   it('requires a configured quarantine and rejects a keeper in the selected list', async () => {
     const fixture = await createQuarantineFixture({ configureQuarantine: false });
     try {
@@ -1288,13 +1351,15 @@ describe('local folder quarantine HTTP API', () => {
     const insertItem = fixture.bundle.ctx.sqlite.prepare(`
       INSERT INTO local_file_op_items (
         id, batch_id, folder_id, folder_name, source_path, target_path, keeper_path,
-        file_size_bytes, modified_at_ms, content_sha256, inode_key, sidecars_json,
+        file_size_bytes, modified_at_ms, content_sha256, inode_key, target_inode_key, sidecars_json,
         status, error_message, created_at, updated_at
-      ) VALUES (?, ?, ?, 'Duplicates', ?, ?, NULL, ?, ?, ?, ?, '[]', 'PENDING', NULL, ?, ?)
+      ) VALUES (?, ?, ?, 'Duplicates', ?, ?, NULL, ?, ?, ?, ?, ?, '[]', 'PENDING', NULL, ?, ?)
     `);
-    insertItem.run('lopi_copy_ok', copyBatchId, fixture.duplicateFolderId, copySource, copyTarget, copyBytes.length, fs.statSync(copySource).mtimeMs, copySha256, null, now, now);
-    insertItem.run('lopi_copy_bad', copyBatchId, fixture.duplicateFolderId, copySource, mismatchTarget, copyBytes.length, fs.statSync(copySource).mtimeMs, copySha256, null, now, now);
-    insertItem.run('lopi_hardlink_ok', hardlinkBatchId, fixture.duplicateFolderId, hardlinkSource, hardlinkTarget, fs.statSync(hardlinkSource).size, fs.statSync(hardlinkSource).mtimeMs, null, `${fs.statSync(hardlinkSource, { bigint: true }).dev}:${fs.statSync(hardlinkSource, { bigint: true }).ino}`, now, now);
+    insertItem.run('lopi_copy_ok', copyBatchId, fixture.duplicateFolderId, copySource, copyTarget, copyBytes.length, fs.statSync(copySource).mtimeMs, copySha256, null, null, now, now);
+    insertItem.run('lopi_copy_bad', copyBatchId, fixture.duplicateFolderId, copySource, mismatchTarget, copyBytes.length, fs.statSync(copySource).mtimeMs, copySha256, null, null, now, now);
+    const hardlinkIdentity = fs.statSync(hardlinkSource, { bigint: true });
+    const hardlinkIdentityKey = `${hardlinkIdentity.dev}:${hardlinkIdentity.ino}`;
+    insertItem.run('lopi_hardlink_ok', hardlinkBatchId, fixture.duplicateFolderId, hardlinkSource, hardlinkTarget, fs.statSync(hardlinkSource).size, fs.statSync(hardlinkSource).mtimeMs, null, hardlinkIdentityKey, hardlinkIdentityKey, now, now);
     await fixture.bundle.app.close();
     const restarted = await buildServer({ dataDir: fixture.dataDir, enableScheduler: false });
     try {

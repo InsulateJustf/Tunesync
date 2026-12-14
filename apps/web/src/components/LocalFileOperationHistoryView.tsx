@@ -68,7 +68,7 @@ function formatDate(value: number, locale: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(value);
 }
 
-function hasPendingSidecars(item: LocalFileOperationItemDto): boolean {
+function hasMovedSidecars(item: LocalFileOperationItemDto): boolean {
   return item.sidecars.some((sidecar) => sidecar.status === 'MOVED');
 }
 
@@ -96,7 +96,7 @@ function sidecarStatusKey(
 
 function canPurge(item: LocalFileOperationItemDto): boolean {
   return item.status === 'MOVED' || (
-    (item.status === 'RESTORED' || item.status === 'SKIPPED' || item.status === 'FAILED' || item.status === 'PURGED') && hasPendingSidecars(item)
+    (item.status === 'RESTORED' || item.status === 'SKIPPED' || item.status === 'FAILED' || item.status === 'PURGED') && hasMovedSidecars(item)
   );
 }
 

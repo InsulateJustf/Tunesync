@@ -35,13 +35,23 @@ function truncateSegment(value: string, maxLength = 180): string {
   return Array.from(value).slice(0, maxLength).join('');
 }
 
+const WINDOWS_RESERVED_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function neutralizeReservedDeviceName(value: string): string {
+  const dotIndex = value.indexOf('.');
+  const baseName = dotIndex === -1 ? value : value.slice(0, dotIndex);
+  if (!WINDOWS_RESERVED_DEVICE_NAME.test(baseName)) return value;
+  return `${baseName}_${value.slice(baseName.length)}`;
+}
+
 function cleanSegment(value: string): string {
-  const cleaned = truncateSegment(value
+  const cleaned = value
     .replace(/[\u0000-\u001f<>:"\/\\|?*]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/[. ]+$/g, ''));
-  return cleaned === '.' || cleaned === '..' ? '' : cleaned;
+    .replace(/[. ]+$/g, '');
+  if (cleaned === '.' || cleaned === '..') return '';
+  return truncateSegment(neutralizeReservedDeviceName(cleaned));
 }
 
 function renderTemplate(template: string, track: LocalMusicTrackDto, extension: string): string {
@@ -82,7 +92,8 @@ function renderTemplate(template: string, track: LocalMusicTrackDto, extension: 
   if (segments.length === 0) segments.push('');
   const safeExtension = truncateSegment(extension, 180);
   const extensionLength = Array.from(safeExtension).length;
-  segments[segments.length - 1] = `${truncateSegment(segments[segments.length - 1]!, 180 - extensionLength).replace(/[. ]+$/g, '')}${safeExtension}`;
+  const finalSegment = `${truncateSegment(segments[segments.length - 1]!, 180 - extensionLength).replace(/[. ]+$/g, '')}${safeExtension}`;
+  segments[segments.length - 1] = truncateSegment(neutralizeReservedDeviceName(finalSegment), 180);
   return segments.join(path.sep);
 }
 

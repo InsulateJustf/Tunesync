@@ -37,10 +37,6 @@ const LIVE_TITLE_FALSE_POSITIVES = [
   /\blive\s+my\s+life\b/i,
   /\blive\s+is\s+life\b/i,
   /\blong\s+live\b/i,
-  /\bhow\s+do\s+i\s+live\b/i,
-  /\bwhere\s+i\s+live\b/i,
-  /\bi\s+live\b/i,
-  /\bwe\s+live\b/i,
   /\bi\s+live\s+for\b/i,
 ];
 
@@ -222,10 +218,7 @@ export function classifyTrackByRules(track: CanonicalTrack): VersionClassificati
 
   // 3. Explicit Live in title or subtitle (with false-positive guard)
   const isFalsePositiveTitle = LIVE_TITLE_FALSE_POSITIVES.some((re) => re.test(title));
-  if (
-    TITLE_LIVE_PATTERNS.some((re) => re.test(titleAndSub)) ||
-    (!isFalsePositiveTitle && /\blive$/i.test(titleAndSub))
-  ) {
+  if (TITLE_LIVE_PATTERNS.some((re) => re.test(titleAndSub))) {
     return {
       versionType: 'LIVE',
       confidence: 0.95,

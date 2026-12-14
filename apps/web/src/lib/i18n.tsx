@@ -894,6 +894,7 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   '伴随文件路径超出批次隔离目录': 'Sidecar path is outside its batch root',
   '伴随文件恢复路径超出本地音乐目录': 'Sidecar restore path is outside its local music folder',
   '隔离音频文件已缺失。': 'The quarantined audio file is missing.',
+  '隔离音频文件已被替换或修改，未执行彻底清除。': 'The quarantined audio file was replaced or modified; it was not purged.',
   '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。': 'Hardlink-based moving was unavailable; TuneSync used a rename fallback. A concurrent target creation can be overwritten during this fallback.',
   '服务启动时已按磁盘状态对账；未自动续跑此批次。': 'Startup reconciliation checked the disk state; this batch was not resumed.',
   '启动对账发现伴随文件源与目标均存在，未删除任一文件。': 'Startup reconciliation found both sidecar paths; neither file was deleted.',
@@ -1182,8 +1183,10 @@ const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
   'The source changed during hardlink creation; both paths were retained.': '创建硬链接期间源文件发生变化，已保留两边路径。',
   'The hardlink target changed before transfer completed; both paths were retained.': '硬链接目标在传输完成前发生变化，已保留两边路径。',
   'The source file is missing; the copied target was left in place.': '源文件已缺失，保留了复制目标。',
+  'The source file no longer matches the recorded track; the copied target was left in place.': '源文件已不符合记录的曲目，保留了复制目标。',
   'The selected source file could not be inspected (EACCES).': '无法检查所选源文件（EACCES）。',
   'The source file is missing; the hardlink was left in place.': '源文件已缺失，保留了硬链接。',
+  'The source file no longer matches the recorded track; the hardlink was left in place.': '源文件已不符合记录的曲目，保留了硬链接。',
   'The copied target no longer matches its recorded snapshot; it was left in place.': '复制目标已不符合记录的文件快照，已保留原位。',
   'The hardlink no longer matches the recorded source inode; it was left in place.': '硬链接已不再指向记录的源 inode，已保留原位。',
   'Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.': '启动对账发现复制目标的大小、修改时间或 SHA-256 不符，已保留文件供核查。',
@@ -1239,8 +1242,10 @@ export function localizeAlertMessage(
       .replace(/The Sidecar could not be safely removed \(([^)]+)\): (.+?)\.(?=;|$)/g, '无法安全删除伴随文件（$1）：$2。')
       .replace(/Startup reconciliation could not verify (?:the )?target file \(([^)]+)\); it was preserved for review\./g, '启动对账无法核验目标文件（$1），已保留文件供核查。')
       .replace(/The Sidecar source is missing; its copied target was left in place: (.+?)\.(?=;|$)/g, '伴随文件源已缺失，保留了复制目标：$1。')
+      .replace(/The source Sidecar no longer matches the recorded file; the copied target was left in place: (.+?)\.(?=;|$)/g, '源伴随文件已不符合记录的文件，保留了复制目标：$1。')
       .replace(/The copied Sidecar no longer matches its recorded snapshot; it was left in place: (.+?)\.(?=;|$)/g, '复制的伴随文件已不符合记录的文件快照，已保留原位：$1。')
       .replace(/The Sidecar source is missing; its hardlink was left in place: (.+?)\.(?=;|$)/g, '伴随文件源已缺失，保留了硬链接：$1。')
+      .replace(/The source Sidecar no longer matches the recorded file; the hardlink was left in place: (.+?)\.(?=;|$)/g, '源伴随文件已不符合记录的文件，保留了硬链接：$1。')
       .replace(/The Sidecar hardlink no longer matches the recorded source inode; it was left in place: (.+?)\.(?=;|$)/g, '伴随文件硬链接已不再指向记录的源 inode，已保留原位：$1。')
       .replace(/Startup reconciliation found a copied Sidecar target with an incorrect snapshot; the file was preserved for review: (.+?)\.(?=;|$)/g, '启动对账发现复制的伴随文件目标快照不符，已保留文件供核查：$1。')
       .replace(/Startup reconciliation found a hardlink Sidecar target with an incorrect inode or snapshot; the file was preserved for review: (.+?)\.(?=;|$)/g, '启动对账发现硬链接伴随文件目标的 inode 或快照不符，已保留文件供核查：$1。')
@@ -1314,6 +1319,7 @@ export function localizeAlertMessage(
     .replace(/伴随文件恢复失败（([^）]+)）：(.+)/g, 'Sidecar restore failed ($2; $1).')
     .replace(/伴随文件在恢复时发生变化，已跳过：(.+)/g, 'Skipped the sidecar because it changed during restore: $1')
     .replace(/隔离伴随文件已缺失：(.+)/g, 'The quarantined sidecar is missing: $1')
+    .replace(/隔离伴随文件已被替换或修改，未执行彻底清除：(.+)/g, 'The quarantined sidecar was replaced or modified; it was not purged: $1')
     .replace(/伴随文件目标已存在，未覆盖现有文件：(.+)/g, 'Sidecar destination already exists; left untouched: $1')
     .replace(/伴随文件恢复目标已存在，未覆盖：(.+)/g, 'Sidecar restore destination already exists; left untouched: $1')
     .replace(/恢复后索引刷新失败（([^）]+)）：(.+)/g, (_match, folderId: string, detail: string) =>

@@ -240,6 +240,56 @@ describe('local folder organize HTTP API', () => {
     expect(fs.existsSync(item.targetPath)).toBe(false);
   });
 
+  it('sanitizes Windows reserved device names in preview and execution paths', async () => {
+    const dataDir = tempDir('tunesync-organize-reserved-names-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const fixtures = [
+      {
+        sourceName: 'reserved-title.flac',
+        title: 'CON',
+        artist: 'com1',
+        album: 'NUL',
+        expectedPath: path.join(musicRoot, 'NUL_', 'com1_', 'CON_.flac'),
+      },
+      {
+        sourceName: 'reserved-prefix.flac',
+        title: 'AUX.demo',
+        artist: 'PRN.txt',
+        album: 'LPT1',
+        expectedPath: path.join(musicRoot, 'LPT1_', 'PRN_.txt', 'AUX_.demo.flac'),
+      },
+    ];
+    for (const fixture of fixtures) {
+      fs.writeFileSync(path.join(musicRoot, fixture.sourceName), taggedFlac(fixture.title, {
+        ARTIST: fixture.artist,
+        ALBUMARTIST: fixture.artist,
+        ALBUM: fixture.album,
+      }));
+    }
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<Album>/<Artist>/<Title>' };
+
+    const preview = await previewOrganize(bundle, options);
+    for (const fixture of fixtures) {
+      expect(preview.items.find((item) => item.sourcePath.endsWith(fixture.sourceName)))
+        .toMatchObject({ targetPath: fixture.expectedPath, status: 'READY' });
+    }
+
+    const mutation = await executeReadyItems(bundle, preview, options);
+    for (const fixture of fixtures) {
+      expect(mutation.items.find((item) => item.sourcePath.endsWith(fixture.sourceName))?.status).toBe('MOVED');
+      expect(fs.readFileSync(fixture.expectedPath)).toEqual(taggedFlac(fixture.title, {
+        ARTIST: fixture.artist,
+        ALBUMARTIST: fixture.artist,
+        ALBUM: fixture.album,
+      }));
+      expect(fs.existsSync(path.join(musicRoot, fixture.sourceName))).toBe(false);
+    }
+  });
+
   it('rejects Copy and Hardlink for In-Place preview and execution requests', async () => {
     const dataDir = tempDir('tunesync-organize-contract-');
     const bundle = await buildServer({ dataDir });
@@ -1378,7 +1428,7 @@ describe('local folder organize HTTP API', () => {
     expect(restore.json().batch.warnings).toContain('The organized track is missing or changed; it was not restored.');
   });
 
-  it('does not restore a replaced published target and disables history recovery for it', async () => {
+  it('does not restore a replaced published target and disables history Restore for it', async () => {
     const dataDir = tempDir('tunesync-organize-target-identity-');
     const musicRoot = path.join(dataDir, 'music');
     fs.mkdirSync(musicRoot);

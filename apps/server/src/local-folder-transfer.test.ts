@@ -8,6 +8,8 @@ import { buildServer, type ServerBundle } from './app.js';
 import type { LocalFileSystemAdapter } from './core/local-file-ops.js';
 import { localFileOpBatches, localFileOpItems, localMusicTracks } from './db/index.js';
 
+const TRANSFER_FALLBACK_WARNING = '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。';
+
 function encodeSynchsafe(size: number): Buffer {
   return Buffer.from([
     (size >> 21) & 0x7f,
@@ -116,7 +118,7 @@ async function previewConsolidate(
   bundle: ServerBundle,
   folderId: string,
   targetRootPath: string,
-  transferMode: 'COPY' | 'HARDLINK',
+  transferMode: 'MOVE' | 'COPY' | 'HARDLINK',
   includeSidecars = true,
   template = '<Title>',
 ): Promise<Preview> {
@@ -140,7 +142,7 @@ async function executePreview(
   bundle: ServerBundle,
   preview: Preview,
   targetRootPath: string,
-  transferMode: 'COPY' | 'HARDLINK',
+  transferMode: 'MOVE' | 'COPY' | 'HARDLINK',
   extra: Record<string, unknown> = {},
 ): Promise<Mutation> {
   const item = preview.items[0]!;
@@ -170,7 +172,7 @@ async function executeConsolidate(
   bundle: ServerBundle,
   folderId: string,
   targetRootPath: string,
-  transferMode: 'COPY' | 'HARDLINK',
+  transferMode: 'MOVE' | 'COPY' | 'HARDLINK',
   extra: Record<string, unknown> = {},
 ): Promise<{ preview: Preview; mutation: Mutation }> {
   const preview = await previewConsolidate(bundle, folderId, targetRootPath, transferMode, extra.includeSidecars !== false);
@@ -569,6 +571,42 @@ describe('local folder transfer HTTP API', () => {
     expect(fs.readdirSync(hardlinkRoot).some((name) => name.startsWith('.tunesync.tmp.'))).toBe(false);
   });
 
+  it.each(['COPY', 'MOVE'] as const)('falls back to rename for %s when target hardlinks are denied', async (transferMode) => {
+    const dataDir = tempDir(`tunesync-${transferMode.toLowerCase()}-fallback-`);
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const targetPath = path.join(targetRoot, 'Song.flac');
+    const sourceBytes = taggedFlac('Song');
+    fs.writeFileSync(sourcePath, sourceBytes);
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      linkSync: (source, target) => {
+        if (path.resolve(String(target)) === targetPath) {
+          if (transferMode === 'MOVE' && path.resolve(String(source)) === sourcePath) {
+            throw Object.assign(new Error('injected cross-mount move'), { code: 'EXDEV' });
+          }
+          throw Object.assign(new Error('target filesystem forbids hardlinks'), { code: 'EPERM' });
+        }
+        fs.linkSync(source, target);
+      },
+    };
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db'), fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const preview = await previewConsolidate(bundle, folderId, targetRoot, transferMode, false);
+    const mutation = await executePreview(bundle, preview, targetRoot, transferMode, { includeSidecars: false });
+    const history = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/operations/${mutation.batch.id}` });
+
+    expect(mutation.batch).toMatchObject({ status: 'PARTIAL', transferMode });
+    expect(mutation.items[0]).toMatchObject({ status: 'MOVED', errorMessage: null });
+    expect(history.json().batch.warnings).toContain(TRANSFER_FALLBACK_WARNING);
+    expect(fs.readFileSync(targetPath)).toEqual(sourceBytes);
+    expect(fs.existsSync(sourcePath)).toBe(transferMode === 'COPY');
+    expect(fs.readdirSync(targetRoot).some((name) => name.startsWith('.tunesync.tmp.'))).toBe(false);
+  });
+
   it('retains a verified copy when the source drifts during the streamed transfer', async () => {
     const dataDir = tempDir('tunesync-copy-source-drift-');
     const sourceRoot = path.join(dataDir, 'source');
@@ -671,7 +709,7 @@ describe('local folder transfer HTTP API', () => {
     { transferMode: 'COPY' as const, itemSelection: 'item' as const },
     { transferMode: 'HARDLINK' as const, itemSelection: 'whole' as const },
     { transferMode: 'HARDLINK' as const, itemSelection: 'item' as const },
-  ])('makes repeated %s Restore terminal for audio while retrying a failed Sidecar (%s)', async ({ transferMode, itemSelection }) => {
+  ])('preserves %s Sidecar targets when a missing source is replaced (%s)', async ({ transferMode, itemSelection }) => {
     const dataDir = tempDir('tunesync-transfer-repeat-restore-');
     const sourceRoot = path.join(dataDir, 'source');
     const targetRoot = path.join(dataDir, 'target');
@@ -704,15 +742,21 @@ describe('local folder transfer HTTP API', () => {
     const secondResult = MutationSchema.parse(second.json());
     expect(secondResult.batch.restoredCount).toBe(1);
     expect(secondResult.items[0]?.status).toBe('RESTORED');
-    expect(secondResult.items[0]?.sidecars).toMatchObject([{ status: 'RESTORED' }]);
+    expect(secondResult.items[0]?.sidecars).toMatchObject([{ status: 'MOVED' }]);
+    const sourceChangedMessage = transferMode === 'COPY'
+      ? 'The source Sidecar no longer matches the recorded file; the copied target was left in place: song.lrc.'
+      : 'The source Sidecar no longer matches the recorded file; the hardlink was left in place: song.lrc.';
+    expect(secondResult.items[0]?.errorMessage).toContain(sourceChangedMessage);
+    expect(second.json().batch.warnings).toContain(sourceChangedMessage);
     expect(fs.existsSync(targetPath)).toBe(true);
-    expect(fs.existsSync(targetSidecar)).toBe(false);
+    expect(fs.existsSync(targetSidecar)).toBe(true);
     const repeated = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: selection });
     expect(MutationSchema.parse(repeated.json()).batch.restoredCount).toBe(1);
     expect(fs.existsSync(targetPath)).toBe(true);
+    expect(fs.existsSync(targetSidecar)).toBe(true);
   });
 
-  it.each(['COPY', 'HARDLINK'] as const)('allows %s Restore after the source path is replaced with identical bytes', async (transferMode) => {
+  it.each(['COPY', 'HARDLINK'] as const)('preserves %s targets when source paths are replaced with another track', async (transferMode) => {
     const dataDir = tempDir('tunesync-transfer-source-replaced-');
     const sourceRoot = path.join(dataDir, 'source');
     const targetRoot = path.join(dataDir, 'target');
@@ -721,6 +765,7 @@ describe('local folder transfer HTTP API', () => {
     const sourcePath = path.join(sourceRoot, 'song.flac');
     const sidecarPath = path.join(sourceRoot, 'song.lrc');
     const audioBytes = taggedFlac('Song');
+    const replacementAudio = taggedFlac('Replacement Track');
     const sidecarBytes = Buffer.from('lyrics');
     fs.writeFileSync(sourcePath, audioBytes);
     fs.writeFileSync(sidecarPath, sidecarBytes);
@@ -729,21 +774,33 @@ describe('local folder transfer HTTP API', () => {
     const folderId = await registerFolder(bundle, sourceRoot);
     const { preview, mutation } = await executeConsolidate(bundle, folderId, targetRoot, transferMode);
     const targetPath = preview.items[0]!.targetPath;
-    const replaceWithSameBytes = (filePath: string, bytes: Buffer): void => {
+    const targetSidecar = path.join(targetRoot, 'Song.lrc');
+    const replacePath = (filePath: string, bytes: Buffer): void => {
       const replacement = `${filePath}.replacement`;
       fs.writeFileSync(replacement, bytes);
       fs.renameSync(replacement, filePath);
     };
-    replaceWithSameBytes(sourcePath, audioBytes);
-    replaceWithSameBytes(sidecarPath, sidecarBytes);
+    replacePath(sourcePath, replacementAudio);
+    replacePath(sidecarPath, sidecarBytes);
 
     const restored = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
     expect(restored.statusCode, restored.body).toBe(200);
-    expect(MutationSchema.parse(restored.json()).items[0]?.status).toBe('RESTORED');
-    expect(fs.existsSync(targetPath)).toBe(false);
-    expect(fs.existsSync(path.join(targetRoot, 'Song.lrc'))).toBe(false);
-    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    const result = MutationSchema.parse(restored.json());
+    const audioWarning = transferMode === 'COPY'
+      ? 'The source file no longer matches the recorded track; the copied target was left in place.'
+      : 'The source file no longer matches the recorded track; the hardlink was left in place.';
+    const sidecarWarning = transferMode === 'COPY'
+      ? 'The source Sidecar no longer matches the recorded file; the copied target was left in place: song.lrc.'
+      : 'The source Sidecar no longer matches the recorded file; the hardlink was left in place: song.lrc.';
+    expect(result.items[0]?.status).toBe('MOVED');
+    expect(result.items[0]?.errorMessage).toContain(audioWarning);
+    expect(result.items[0]?.errorMessage).toContain(sidecarWarning);
+    expect(restored.json().batch.warnings).toContain(audioWarning);
+    expect(restored.json().batch.warnings).toContain(sidecarWarning);
+    expect(fs.readFileSync(sourcePath)).toEqual(replacementAudio);
     expect(fs.readFileSync(sidecarPath)).toEqual(sidecarBytes);
+    expect(fs.readFileSync(targetPath)).toEqual(audioBytes);
+    expect(fs.readFileSync(targetSidecar)).toEqual(sidecarBytes);
   });
 
   it('preserves changed Copy targets and missing-source Sidecar targets during Restore', async () => {
@@ -838,7 +895,7 @@ describe('local folder transfer HTTP API', () => {
     bundles.push(restarted);
     const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${mutation.batch.id}` });
     expect(detail.statusCode, detail.body).toBe(200);
-    expect(detail.json().items[0]).toMatchObject({ status: 'MOVED', restoreAvailable: false, sidecars: [{ status: 'SKIPPED' }] });
+    expect(detail.json().items[0]).toMatchObject({ status: 'FAILED', restoreAvailable: false, sidecars: [{ status: 'SKIPPED' }] });
     expect(fs.existsSync(sourcePath)).toBe(true);
     expect(fs.existsSync(sidecarPath)).toBe(true);
   });
@@ -893,7 +950,8 @@ describe('local folder transfer HTTP API', () => {
       payload: {},
     });
     expect(restore.statusCode).toBe(200);
-    expect(restore.json().items[0].errorMessage).toBe('The hardlink no longer matches the recorded source inode; it was left in place.');
+    expect(restore.json().items[0].errorMessage)
+      .toBe('The source file no longer matches the recorded track; the hardlink was left in place.');
     expect(fs.readFileSync(sourcePath)).toEqual(changedBytes);
     expect(fs.readFileSync(targetPath)).toEqual(changedBytes);
     expect(fs.statSync(sourcePath).ino).toBe(fs.statSync(targetPath).ino);
@@ -928,7 +986,7 @@ describe('local folder transfer HTTP API', () => {
     expect(restore.statusCode).toBe(200);
     expect(restore.json().items[0].status).toBe('RESTORED');
     expect(restore.json().items[0].errorMessage)
-      .toBe('The Sidecar hardlink no longer matches the recorded source inode; it was left in place: song.lrc.');
+      .toBe('The source Sidecar no longer matches the recorded file; the hardlink was left in place: song.lrc.');
     expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
     expect(fs.existsSync(targetAudioPath)).toBe(false);
     expect(fs.readFileSync(sidecarPath)).toEqual(editedLyric);
@@ -1046,6 +1104,74 @@ describe('local folder transfer HTTP API', () => {
       expect(items.find((item) => item.sourcePath.endsWith('truncated.flac')))
         .toMatchObject({ status: 'FAILED', sidecars: [{ status: 'FAILED' }] });
     }
+  });
+
+  it('inserts more than two thousand organize items without exceeding SQLite parameter limits', async () => {
+    const dataDir = tempDir('tunesync-organize-large-batch-');
+    const sourceRoot = path.join(dataDir, 'source');
+    fs.mkdirSync(sourceRoot);
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db') });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const itemCount = 2_001;
+    const insertTrack = bundle.ctx.sqlite.prepare(`
+      INSERT INTO local_music_tracks (
+        id, folder_id, relative_path, file_name, format, file_size_bytes, modified_at_ms,
+        title, artists_json, updated_at
+      ) VALUES (?, ?, ?, ?, 'FLAC', 0, 0, ?, '[]', ?)
+    `);
+    bundle.ctx.sqlite.transaction(() => {
+      for (let index = 0; index < itemCount; index += 1) {
+        const fileName = `track-${index}.flac`;
+        insertTrack.run(`track_${index}`, folderId, fileName, fileName, `Track ${index}`, Date.now());
+      }
+    })();
+
+    const previewResponse = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/preview',
+      payload: {
+        folderIds: [folderId],
+        locationMode: 'IN_PLACE',
+        template: '<Title>',
+        transferMode: 'MOVE',
+        includeSidecars: false,
+        skipMissingCoreTags: false,
+      },
+    });
+    expect(previewResponse.statusCode, previewResponse.body).toBe(200);
+    const previewItems = previewResponse.json().items as Array<{
+      trackId: string;
+      targetPath: string;
+      expectedFileSizeBytes: number;
+      expectedModifiedAtMs: number;
+    }>;
+    expect(previewItems).toHaveLength(itemCount);
+
+    const response = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        folderIds: [folderId],
+        locationMode: 'IN_PLACE',
+        template: '<Title>',
+        transferMode: 'MOVE',
+        includeSidecars: false,
+        skipMissingCoreTags: false,
+        cleanupEmptyDirs: false,
+        items: previewItems.map((item) => ({
+          trackId: item.trackId,
+          targetPath: item.targetPath,
+          expectedFileSizeBytes: item.expectedFileSizeBytes,
+          expectedModifiedAtMs: item.expectedModifiedAtMs,
+        })),
+      },
+    });
+
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().batch.totalItems).toBe(itemCount);
+    expect(response.json().items).toHaveLength(itemCount);
+    expect(response.json().items.every((item: { status: string }) => item.status === 'SKIPPED')).toBe(true);
   });
 
   it('reconciles completed, damaged, and absent Copy and Hardlink targets at startup', async () => {
@@ -1208,5 +1334,87 @@ describe('local folder transfer HTTP API', () => {
         expect(fs.existsSync(path.join(targetRoot, `${fixture.name}.flac`))).toBe(fixture.target);
       }
     }
+  });
+
+  it('reconciles a published Copy target as restorable after a crash before journal publication', async () => {
+    const dataDir = tempDir('tunesync-copy-publish-crash-');
+    const serverDataDir = path.join(dataDir, 'server-data');
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const targetPath = path.join(targetRoot, 'Song.flac');
+    const sourceBytes = taggedFlac('Song');
+    fs.writeFileSync(sourcePath, sourceBytes);
+    let linkedBeforeJournalPublication = false;
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      linkSync: (source, target) => {
+        if (
+          path.resolve(String(target)) === targetPath &&
+          path.basename(String(source)).startsWith('.tunesync.tmp.')
+        ) {
+          fs.linkSync(source, target);
+          linkedBeforeJournalPublication = true;
+          throw Object.assign(new Error('simulated process interruption'), { code: 'EIO' });
+        }
+        fs.linkSync(source, target);
+      },
+    };
+    const bundle = await buildServer({ dataDir: serverDataDir, fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const preview = await previewConsolidate(bundle, folderId, targetRoot, 'COPY', false);
+    const failedAttempt = await executePreview(bundle, preview, targetRoot, 'COPY', { includeSidecars: false });
+    expect(linkedBeforeJournalPublication).toBe(true);
+    expect(failedAttempt.items[0]?.status).toBe('FAILED');
+    expect(fs.readFileSync(targetPath)).toEqual(sourceBytes);
+
+    const item = bundle.ctx.db.select().from(localFileOpItems).all()
+      .find((row) => row.sourcePath === sourcePath)!;
+    const targetStat = fs.statSync(targetPath);
+    const targetIdentity = fs.statSync(targetPath, { bigint: true });
+    const digest = crypto.createHash('sha256').update(sourceBytes).digest('hex');
+    const unpublishedSnapshot = JSON.stringify([{
+      journalType: 'TARGET_SNAPSHOT',
+      fileSizeBytes: targetStat.size,
+      modifiedAtMs: targetStat.mtimeMs,
+      contentSha256: digest,
+      inodeKey: `${targetIdentity.dev}:${targetIdentity.ino}`,
+      published: false,
+    }]);
+    bundle.ctx.sqlite.prepare(`
+      UPDATE local_file_op_batches
+      SET status = 'RUNNING', finished_at = NULL, moved_count = 0, skipped_count = 0, failed_count = 0
+      WHERE id = ?
+    `).run(failedAttempt.batch.id);
+    bundle.ctx.sqlite.prepare(`
+      UPDATE local_file_op_items
+      SET status = 'PENDING', error_message = NULL, target_inode_key = NULL, temporary_files_json = ?
+      WHERE id = ?
+    `).run(unpublishedSnapshot, item.id);
+
+    await bundle.app.close();
+    bundles.pop();
+    const restarted = await buildServer({ dataDir: serverDataDir });
+    bundles.push(restarted);
+    const detailResponse = await restarted.app.inject({
+      method: 'GET', url: `/api/local-folders/operations/${failedAttempt.batch.id}`,
+    });
+    expect(detailResponse.statusCode, detailResponse.body).toBe(200);
+    expect(detailResponse.json().batch.status).toBe('INTERRUPTED');
+    expect(detailResponse.json().items[0]).toMatchObject({ status: 'MOVED', restoreAvailable: true });
+    const reconciled = restarted.ctx.db.select().from(localFileOpItems).all()
+      .find((row) => row.sourcePath === sourcePath)!;
+    expect(reconciled.targetInodeKey).toBe(`${targetIdentity.dev}:${targetIdentity.ino}`);
+    expect(JSON.parse(reconciled.temporaryFilesJson)).toMatchObject([{ published: true }]);
+
+    const restore = await restarted.app.inject({
+      method: 'POST', url: `/api/local-folders/operations/${failedAttempt.batch.id}/restore`, payload: {},
+    });
+    expect(restore.statusCode, restore.body).toBe(200);
+    expect(restore.json().items[0].status).toBe('RESTORED');
+    expect(fs.readFileSync(sourcePath)).toEqual(sourceBytes);
+    expect(fs.existsSync(targetPath)).toBe(false);
   });
 });

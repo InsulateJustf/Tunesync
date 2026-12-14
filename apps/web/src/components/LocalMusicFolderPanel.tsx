@@ -24,6 +24,7 @@ import type {
   PlaylistSummary,
 } from '@tunesync/shared';
 import { api } from '../api';
+import { formatSizeBytes } from '../lib/format';
 import { useI18n } from '../lib/i18n';
 import { LocalFolderDedupView } from './LocalFolderDedupView';
 import { LocalFolderOrganizeView } from './LocalFolderOrganizeView';
@@ -51,11 +52,13 @@ interface LocalMusicFolderPanelProps {
   onImportFolderTracks: (folderName: string, tracks: ParsedTransferTrack[]) => void;
 }
 
-function formatSizeBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+type LocalMusicFolderView = 'manage' | 'dedup' | 'organize' | 'history';
+
+function localViewFromLocation(): LocalMusicFolderView {
+  const requested = new URLSearchParams(window.location.search).get('localView');
+  return requested === 'manage' || requested === 'dedup' || requested === 'organize' || requested === 'history'
+    ? requested
+    : 'manage';
 }
 
 function downloadTextFile(fileName: string, content: string, mimeType: string) {
@@ -82,10 +85,7 @@ export function LocalMusicFolderPanel({
   const [priorityUpdating, setPriorityUpdating] = useState(false);
   const [truncatedScanLimits, setTruncatedScanLimits] = useState<Record<string, number>>({});
   const [organizeHandoff, setOrganizeHandoff] = useState<{ folderIds: string[]; trackIds: string[] } | null>(null);
-  const [activeView, setActiveView] = useState<'manage' | 'dedup' | 'organize' | 'history'>(() => {
-    const requested = new URLSearchParams(window.location.search).get('localView');
-    return requested === 'dedup' || requested === 'organize' || requested === 'history' ? requested : 'manage';
-  });
+  const [activeView, setActiveView] = useState<LocalMusicFolderView>(localViewFromLocation);
 
   // Add folder modal
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -142,9 +142,8 @@ export function LocalMusicFolderPanel({
 
   useEffect(() => {
     const onPopState = () => {
-      const requested = new URLSearchParams(window.location.search).get('localView');
       setOrganizeHandoff(null);
-      setActiveView(requested === 'dedup' || requested === 'organize' || requested === 'history' ? requested : 'manage');
+      setActiveView(localViewFromLocation());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -311,12 +310,13 @@ export function LocalMusicFolderPanel({
     }
   };
   const handleViewChange = (
-    nextView: 'manage' | 'dedup' | 'organize' | 'history',
+    nextView: LocalMusicFolderView,
     handoff?: { folderIds: string[]; trackIds: string[] },
   ) => {
     setOrganizeHandoff(handoff ?? null);
     setActiveView(nextView);
     const url = new URL(window.location.href);
+    url.searchParams.set('transferTab', 'local_folders');
     if (nextView === 'manage') url.searchParams.delete('localView');
     else url.searchParams.set('localView', nextView);
     window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);

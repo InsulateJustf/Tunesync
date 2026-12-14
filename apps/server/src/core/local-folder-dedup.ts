@@ -67,6 +67,24 @@ const UNKNOWN_ARTIST_NAMES: Record<string, true> = {
   'track artist': true,
 };
 
+const LOCAL_BARE_LIVE_TITLE_FALSE_POSITIVES = [
+  /\blong\s+live$/i,
+  /\bi\s+live$/i,
+  /\bwe\s+live$/i,
+];
+
+function localVersionBucket(track: CanonicalTrack): LocalFolderDedupVersionBucket {
+  const classification = classifyTrackByRules(track);
+  const isLocalBareLiveLabel = classification.versionType === 'STUDIO' &&
+    /\blive$/i.test(track.title.trim()) &&
+    !LOCAL_BARE_LIVE_TITLE_FALSE_POSITIVES.some((pattern) => pattern.test(track.title));
+  const versionType = isLocalBareLiveLabel ? 'LIVE' : classification.versionType;
+  return versionType === 'LIVE' ? 'LIVE' :
+    versionType === 'REMIX' ? 'REMIX' :
+    versionType === 'INSTRUMENTAL' ? 'INSTRUMENTAL' :
+    versionType === 'ACOUSTIC' ? 'ACOUSTIC' : 'MAIN';
+}
+
 function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
@@ -366,12 +384,7 @@ export class LocalFolderDedupService {
         ...(track.durationMs !== null ? { durationMs: track.durationMs } : {}),
         ...(track.isrc ? { isrc: track.isrc } : {}),
       };
-      const classification = classifyTrackByRules(canonical);
-      const versionBucket: LocalFolderDedupVersionBucket =
-        classification.versionType === 'LIVE' ? 'LIVE' :
-        classification.versionType === 'REMIX' ? 'REMIX' :
-        classification.versionType === 'INSTRUMENTAL' ? 'INSTRUMENTAL' :
-        classification.versionType === 'ACOUSTIC' ? 'ACOUSTIC' : 'MAIN';
+      const versionBucket = localVersionBucket(canonical);
       canonicalById.set(track.id, canonical);
       versionById.set(track.id, versionBucket);
       const titleKey = normalizeComparable(cleanTrackTitle(track.title));

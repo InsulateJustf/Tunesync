@@ -221,6 +221,8 @@ describe('Web UI i18n Locale Packs', () => {
       '保留曲目所在目录无法访问（EACCES），已跳过隔离。',
       '重复曲目与保留曲目已指向同一物理目录项，已跳过隔离。',
       '隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。',
+      '隔离音频文件已被替换或修改，未执行彻底清除。',
+      '隔离伴随文件已被替换或修改，未执行彻底清除：Song.lrc',
       '文件操作批次正在修改，请稍后重试',
       '原始路径已有新文件，未覆盖。',
       '隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。',
@@ -297,6 +299,18 @@ describe('Web UI i18n Locale Packs', () => {
       .toBe('目标路径不适合安全删除，已保留原位。');
     expect(localizeAlertMessage('The source file is missing; the copied target was left in place.', false))
       .toBe('源文件已缺失，保留了复制目标。');
+    expect(localizeAlertMessage('隔离音频文件已被替换或修改，未执行彻底清除。', true))
+      .toBe('The quarantined audio file was replaced or modified; it was not purged.');
+    expect(localizeAlertMessage('隔离伴随文件已被替换或修改，未执行彻底清除：Song.lrc', true))
+      .toBe('The quarantined sidecar was replaced or modified; it was not purged: Song.lrc');
+    expect(localizeAlertMessage('The source file no longer matches the recorded track; the copied target was left in place.', false))
+      .toBe('源文件已不符合记录的曲目，保留了复制目标。');
+    expect(localizeAlertMessage('The source file no longer matches the recorded track; the hardlink was left in place.', false))
+      .toBe('源文件已不符合记录的曲目，保留了硬链接。');
+    expect(localizeAlertMessage('The source Sidecar no longer matches the recorded file; the copied target was left in place: Song.lrc.', false))
+      .toBe('源伴随文件已不符合记录的文件，保留了复制目标：Song.lrc。');
+    expect(localizeAlertMessage('The source Sidecar no longer matches the recorded file; the hardlink was left in place: Song.lrc.', false))
+      .toBe('源伴随文件已不符合记录的文件，保留了硬链接：Song.lrc。');
     expect(localizeAlertMessage('The Sidecar source is missing; its hardlink was left in place: Song.lrc.', false))
       .toBe('伴随文件源已缺失，保留了硬链接：Song.lrc。');
     expect(localizeAlertMessage('Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.', false))
