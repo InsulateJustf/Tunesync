@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: resolved
 
 # 本地音乐多目录去重与 MusicBee 风格只读标签整理 Spec
 
@@ -225,3 +225,5 @@ Status: ready-for-agent
 - **实施依赖关系**：底层数据库迁移、共享契约、只读标签扩展与共享文件操作引擎为前置基础；两层去重服务与只读标签整理服务依赖基础引擎完成，两者之间相互独立、可并行推进；最后装配 API 路由、权限门控与 Web UI 视图。
 
 ## Comments
+
+Tickets 01–06 均已解决。最后一项归集复制与硬链接的实现、双轴审查及验证记录见 [ticket 06](issues/06-consolidate-copy-and-hardlink-transfer-modes.md#answer)，集成分支为 `integration/organize-copy-hardlink`，交付到本地 `dev`。

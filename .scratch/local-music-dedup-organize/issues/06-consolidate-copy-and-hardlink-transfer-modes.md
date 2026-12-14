@@ -4,16 +4,40 @@
 
 **Blocked by:** 05: MusicBee 风格只读标签整理（原地与归集移动模式）
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 验收标准：
 
-- [ ] 整理预览与执行支持 `MOVE`、`COPY`、`HARDLINK` 三种传输方式；当位置模式为 `IN_PLACE` 且传输方式为 `COPY` 或 `HARDLINK` 时，前端自动禁用对应选项且后端预览与执行接口均返回 `400`。
-- [ ] 选择 `HARDLINK` 预览时，系统提前探测每个源目录与目标根目录是否同挂载点且支持硬链接；对跨挂载点或文件系统不支持硬链接的曲目在预览结果中标为 `UNSUPPORTED_HARDLINK` 并附明原因，绝不静默降级为复制；预览表与确认弹窗支持 5 种状态完整展示。
-- [ ] `COPY` 与 `HARDLINK` 模式下源文件留在原地，目标路径已存在一律判定为冲突（受 `SKIP` / `APPEND_SUFFIX` 策略控制），且不触发空目录清理。
-- [ ] `COPY` 执行采用流式复制、字节数与 SHA-256 校验、临时文件与父目录刷盘、防覆盖落位，保留源文件不动并记录目标 `content_sha256`，同源 `.lrc`/`.txt` 伴随文件同步复制。
-- [ ] `HARDLINK` 执行在同挂载点直接创建与源文件共享同一 `inode` 的硬链接并记录 `inode_key`，遇目标已存在跳过，遇跨挂载点或不支持硬链接明确报错失败而不静默降级复制，同源伴随文件同步硬链接。
-- [ ] 在「操作历史」中展示每个批次的传输方式，并针对 `COPY` / `HARDLINK` 批次清晰提示撤销条件；执行恢复（撤销）前核对源文件仍在且目标文件仍匹配记录的 `(size, mtimeMs)` 及 `content_sha256`（复制）或 `inode_key`（硬链接），若源已缺失或目标被用户手动修改则跳过并告警，校验通过后安全删除目标文件与未改动伴随文件、清理空目录并立即刷新受影响目录索引。
-- [ ] 服务启动崩溃对账同步支持 `COPY` 与 `HARDLINK` 类型的遗留 `RUNNING` 批次：目标存在且尺寸与摘要或 `inode` 匹配标 `MOVED`，目标残缺或不匹配标 `FAILED`，目标不存在标 `SKIPPED`，并将批次定态为 `INTERRUPTED`。
-- [ ] 所有新增中英文界面文案与状态提示完整对齐、零硬编码中文，通过国际化一致性测试、全仓类型检查与生产构建，并在真实运行界面完成简体中文与英文双语下的四视图及曲库审计入口浏览器端冒烟验证。
-- [ ] 端到端 HTTP 集成测试覆盖 `IN_PLACE + COPY/HARDLINK` 返回 `400`、`COPY` 保留源及撤销跳过被改动副本、`HARDLINK` 同盘共享 `inode` 与跨盘预览标 `UNSUPPORTED_HARDLINK` 不静默复制、`HARDLINK` 安全解链撤销，以及 `COPY`/`HARDLINK` 重启对账，且全部通过。
+- [x] 整理预览与执行支持 `MOVE`、`COPY`、`HARDLINK` 三种传输方式；当位置模式为 `IN_PLACE` 且传输方式为 `COPY` 或 `HARDLINK` 时，前端自动禁用对应选项且后端预览与执行接口均返回 `400`。
+- [x] 选择 `HARDLINK` 预览时，系统提前探测每个源目录与目标根目录是否同挂载点且支持硬链接；对跨挂载点或文件系统不支持硬链接的曲目在预览结果中标为 `UNSUPPORTED_HARDLINK` 并附明原因，绝不静默降级为复制；预览表与确认弹窗支持 5 种状态完整展示。
+- [x] `COPY` 与 `HARDLINK` 模式下源文件留在原地，目标路径已存在一律判定为冲突（受 `SKIP` / `APPEND_SUFFIX` 策略控制），且不触发空目录清理。
+- [x] `COPY` 执行采用流式复制、字节数与 SHA-256 校验、临时文件与父目录刷盘、防覆盖落位，保留源文件不动并记录目标 `content_sha256`，同源 `.lrc`/`.txt` 伴随文件同步复制。
+- [x] `HARDLINK` 执行在同挂载点直接创建与源文件共享同一 `inode` 的硬链接并记录 `inode_key`，遇目标已存在跳过，遇跨挂载点或不支持硬链接明确报错失败而不静默降级复制，同源伴随文件同步硬链接。
+- [x] 在「操作历史」中展示每个批次的传输方式，并针对 `COPY` / `HARDLINK` 批次清晰提示撤销条件；执行恢复（撤销）前核对源文件仍在且目标文件仍匹配记录的 `(size, mtimeMs)` 及 `content_sha256`（复制）或 `inode_key`（硬链接），若源已缺失或目标被用户手动修改则跳过并告警，校验通过后安全删除目标文件与未改动伴随文件、清理空目录并立即刷新受影响目录索引。
+- [x] 服务启动崩溃对账同步支持 `COPY` 与 `HARDLINK` 类型的遗留 `RUNNING` 批次：目标存在且尺寸与摘要或 `inode` 匹配标 `MOVED`，目标残缺或不匹配标 `FAILED`，目标不存在标 `SKIPPED`，并将批次定态为 `INTERRUPTED`。
+- [x] 所有新增中英文界面文案与状态提示完整对齐、零硬编码中文，通过国际化一致性测试、全仓类型检查与生产构建，并在真实运行界面完成简体中文与英文双语下的四视图及曲库审计入口浏览器端冒烟验证。
+- [x] 端到端 HTTP 集成测试覆盖 `IN_PLACE + COPY/HARDLINK` 返回 `400`、`COPY` 保留源及撤销跳过被改动副本、`HARDLINK` 同盘共享 `inode` 与跨盘预览标 `UNSUPPORTED_HARDLINK` 不静默复制、`HARDLINK` 安全解链撤销，以及 `COPY`/`HARDLINK` 重启对账，且全部通过。
+
+## Answer
+
+已完成 ticket 06，集成分支为 `integration/organize-copy-hardlink`，交付目标为本地 `dev`，不推送远程。预览契约提交为 `e5b7f6f`，界面及翻译提交为 `e104cf71`、`0e636f12`、`f38a37c0`，文件操作实现为 `f48db662`，审查修复为 `c111250a`、`35fc0b4a`；最终代码集成点为 `7a649f5c`。
+
+- 归集支持 MOVE、COPY、HARDLINK；原地模式在前端禁用后两项并自动切回 MOVE，后端预览与执行均拒绝无效组合。硬链接针对所选实际源文件与渲染后的目标父目录提前探测，覆盖不同挂载点、文件级权限及不支持硬链接的文件系统，绝不降级复制。预览与确认弹窗完整展示五态与原因。
+- COPY 复用分块流式校验、防覆盖落位及刷盘流程，记录目标摘要和快照；HARDLINK 记录 inode 和已发布归属。两者保留源文件和源索引，不清理源目录，伴随文件采用相同传输方式，支持同一源伴随文件归集到多个不同目标。
+- 撤销核对源文件存在、目标大小与修改时间及摘要或 inode，保护被改动目标、被替换目录、源目录项及并发创建的目标；主文件与伴随文件分别支持安全重试，已恢复项不重复删除或计数，立即刷新受影响目录索引。重启仅对账，不续跑，兼容旧批次尺寸与摘要/inode 证据。
+
+### Standards
+
+独立审查确认的目标路径越界、并发硬链接归属、重复撤销、旧批次对账与嵌套挂载点探测问题均已修复。快照形状差异属于结构建议，保留现有伴随文件日志边界，未进行无关 MOVE 重构。父代理定点复核另补齐硬链接主文件及伴随文件重启时的尺寸校验。
+
+### Spec
+
+独立审查确认的安全撤销、对账源路径依赖、撤销源文件存在条件、实际源文件探测和复制源漂移翻译问题均已修复；新增 HTTP 回归覆盖这些边界，旧 quarantine 对账 fixture 保持不变。
+
+最后一次代码修改后，Node 22 下通过：
+
+- `fnm exec --using=22 pnpm --config.ignoreScripts=true build`：全仓生产构建通过；仅有既有 Vite 主包超过 500 kB 提示。
+- `fnm exec --using=22 pnpm --config.ignoreScripts=true typecheck`：全仓类型检查通过。
+- `fnm exec --using=22 pnpm --config.ignoreScripts=true --filter @tunesync/server exec vitest run src/local-folder-transfer.test.ts src/local-folder-organize.test.ts src/local-folder-quarantine.test.ts src/local-folder-dedup.test.ts src/phase10-local-folder-xml.test.ts src/multi-user.test.ts src/i18n-locales.test.ts`：7 个文件、158 项测试通过，其中传输 HTTP 30 项、整理 HTTP 33 项、隔离/恢复 HTTP 60 项。
+
+Chromium 真实生产界面最终验证：中英文四视图及曲库审计到本地去重入口通过；390px 手机与 1280px 桌面视口验证无页面横向溢出；原地模式切回 MOVE 并禁用复制/硬链接；复制和硬链接的五态预览、确认及历史撤销提示均正常。已执行复制归集、自动注册目标、保留被手动改动的副本并显示双语告警，以及硬链接创建、逐项和整批解链撤销。磁盘核验确认音频和伴随文件共享源 inode，6 个原始文件 SHA-256 不变，三个目录索引与统计分别为 3、1、0 首，复制批次恢复 1 项、硬链接批次恢复 2 项，无传输临时文件残留；最终浏览器诊断无新增错误。
