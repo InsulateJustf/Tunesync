@@ -99,7 +99,7 @@ const PreviewSchema = z.object({
 type Preview = z.infer<typeof PreviewSchema>;
 
 const MutationSchema = z.object({
-  batch: z.object({ id: z.string(), status: z.string(), transferMode: z.enum(['MOVE', 'COPY', 'HARDLINK']) }),
+  batch: z.object({ id: z.string(), status: z.string(), transferMode: z.enum(['MOVE', 'COPY', 'HARDLINK']), restoredCount: z.number() }),
   items: z.array(z.object({
     id: z.string(),
     sourcePath: z.string(),
@@ -118,6 +118,7 @@ async function previewConsolidate(
   targetRootPath: string,
   transferMode: 'COPY' | 'HARDLINK',
   includeSidecars = true,
+  template = '<Title>',
 ): Promise<Preview> {
   const response = await bundle.app.inject({
     method: 'POST',
@@ -126,7 +127,7 @@ async function previewConsolidate(
       folderIds: [folderId],
       locationMode: 'CONSOLIDATE',
       targetRootPath,
-      template: '<Title>',
+      template,
       transferMode,
       includeSidecars,
     },
@@ -215,10 +216,9 @@ describe('local folder transfer HTTP API', () => {
           const journal = itemRow ? journalSchema.parse(JSON.parse(itemRow.temporaryFilesJson)) : [];
           const snapshot = journal.find((entry) => entry.journalType === 'TARGET_SNAPSHOT');
           const expectedDigest = crypto.createHash('sha256').update(audioBytes).digest('hex');
-          const temporaryIdentity = fs.statSync(source, { bigint: true });
           snapshotWasPersistedBeforePublish = Boolean(
             itemRow && snapshot && itemRow.contentSha256 === expectedDigest &&
-            itemRow.targetInodeKey === `${temporaryIdentity.dev}:${temporaryIdentity.ino}` &&
+            itemRow.targetInodeKey === null &&
             snapshot.fileSizeBytes === audioBytes.length &&
             snapshot.contentSha256 === expectedDigest &&
             snapshot.modifiedAtMs === fs.statSync(source).mtimeMs &&
@@ -606,6 +606,146 @@ describe('local folder transfer HTTP API', () => {
     expect(fs.readdirSync(targetRoot).some((name) => name.startsWith('.tunesync.tmp.'))).toBe(false);
   });
 
+  it.each(['COPY', 'HARDLINK'] as const)('preserves audio and Sidecars when a target parent escapes its root during %s Restore', async (transferMode) => {
+    const dataDir = tempDir('tunesync-transfer-restore-root-escape-');
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const sourceSidecar = path.join(sourceRoot, 'song.lrc');
+    const audioBytes = taggedFlac('Song');
+    const sidecarBytes = Buffer.from('original lyric');
+    fs.writeFileSync(sourcePath, audioBytes);
+    fs.writeFileSync(sourceSidecar, sidecarBytes);
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db') });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const preview = await previewConsolidate(bundle, folderId, targetRoot, transferMode, true, '<Artist>/<Title>');
+    const mutation = await executePreview(bundle, preview, targetRoot, transferMode, { template: '<Artist>/<Title>' });
+    const targetDirectory = path.dirname(preview.items[0]!.targetPath);
+    const relocatedDirectory = path.join(dataDir, 'relocated');
+    fs.renameSync(targetDirectory, relocatedDirectory);
+    fs.symlinkSync(relocatedDirectory, targetDirectory, 'dir');
+
+    const restored = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(restored.statusCode, restored.body).toBe(200);
+    const item = MutationSchema.parse(restored.json()).items[0]!;
+    expect(item.errorMessage).toContain('The target path is unsafe to remove; it was left in place.');
+    expect(item.restoreAvailable).toBe(false);
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    expect(fs.readFileSync(sourceSidecar)).toEqual(sidecarBytes);
+    expect(fs.readFileSync(path.join(relocatedDirectory, 'Song.flac'))).toEqual(audioBytes);
+    expect(fs.readFileSync(path.join(relocatedDirectory, 'Song.lrc'))).toEqual(sidecarBytes);
+  });
+
+  it('does not unlink a Hardlink target that aliases the original source directory entry', async () => {
+    const dataDir = tempDir('tunesync-transfer-restore-source-alias-');
+    const targetRoot = path.join(dataDir, 'target');
+    const sourceRoot = path.join(targetRoot, 'source');
+    fs.mkdirSync(sourceRoot, { recursive: true });
+    const sourcePath = path.join(sourceRoot, 'Song.flac');
+    const sourceSidecar = path.join(sourceRoot, 'Song.lrc');
+    fs.writeFileSync(sourcePath, taggedFlac('Song'));
+    fs.writeFileSync(sourceSidecar, Buffer.from('lyrics'));
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db') });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const preview = await previewConsolidate(bundle, folderId, targetRoot, 'HARDLINK', true, '<Artist>/<Title>');
+    const mutation = await executePreview(bundle, preview, targetRoot, 'HARDLINK', { template: '<Artist>/<Title>', registerTargetFolderIfMissing: false });
+    const targetDirectory = path.dirname(preview.items[0]!.targetPath);
+    fs.renameSync(targetDirectory, path.join(targetRoot, 'relocated'));
+    fs.symlinkSync(sourceRoot, targetDirectory, 'dir');
+
+    const restored = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(MutationSchema.parse(restored.json()).items[0]?.errorMessage).toContain('The target path is unsafe to remove; it was left in place.');
+    expect(fs.existsSync(sourcePath)).toBe(true);
+    expect(fs.readFileSync(preview.items[0]!.targetPath)).toEqual(taggedFlac('Song'));
+    expect(fs.existsSync(sourceSidecar)).toBe(true);
+    expect(fs.readFileSync(path.join(targetDirectory, 'Song.lrc'))).toEqual(Buffer.from('lyrics'));
+  });
+
+  it.each([
+    { transferMode: 'COPY' as const, itemSelection: 'whole' as const },
+    { transferMode: 'COPY' as const, itemSelection: 'item' as const },
+    { transferMode: 'HARDLINK' as const, itemSelection: 'whole' as const },
+    { transferMode: 'HARDLINK' as const, itemSelection: 'item' as const },
+  ])('makes repeated %s Restore terminal for audio while retrying a failed Sidecar (%s)', async ({ transferMode, itemSelection }) => {
+    const dataDir = tempDir('tunesync-transfer-repeat-restore-');
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const sidecarPath = path.join(sourceRoot, 'song.lrc');
+    const audioBytes = taggedFlac('Song');
+    const sidecarBytes = Buffer.from('lyrics');
+    fs.writeFileSync(sourcePath, audioBytes);
+    fs.writeFileSync(sidecarPath, sidecarBytes);
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db') });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const { preview, mutation } = await executeConsolidate(bundle, folderId, targetRoot, transferMode);
+    const targetPath = preview.items[0]!.targetPath;
+    const targetSidecar = path.join(targetRoot, 'Song.lrc');
+    fs.unlinkSync(sidecarPath);
+    const selection = itemSelection === 'whole' ? {} : { itemIds: [mutation.items[0]!.id] };
+    const first = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: selection });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(fs.existsSync(targetPath)).toBe(false);
+    expect(fs.existsSync(targetSidecar)).toBe(true);
+
+    fs.writeFileSync(sidecarPath, sidecarBytes);
+    if (transferMode === 'COPY') fs.copyFileSync(sourcePath, targetPath);
+    else fs.linkSync(sourcePath, targetPath);
+    const second = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: selection });
+    expect(second.statusCode, second.body).toBe(200);
+    const secondResult = MutationSchema.parse(second.json());
+    expect(secondResult.batch.restoredCount).toBe(1);
+    expect(secondResult.items[0]?.status).toBe('RESTORED');
+    expect(secondResult.items[0]?.sidecars).toMatchObject([{ status: 'RESTORED' }]);
+    expect(fs.existsSync(targetPath)).toBe(true);
+    expect(fs.existsSync(targetSidecar)).toBe(false);
+    const repeated = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: selection });
+    expect(MutationSchema.parse(repeated.json()).batch.restoredCount).toBe(1);
+    expect(fs.existsSync(targetPath)).toBe(true);
+  });
+
+  it.each(['COPY', 'HARDLINK'] as const)('allows %s Restore after the source path is replaced with identical bytes', async (transferMode) => {
+    const dataDir = tempDir('tunesync-transfer-source-replaced-');
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const sidecarPath = path.join(sourceRoot, 'song.lrc');
+    const audioBytes = taggedFlac('Song');
+    const sidecarBytes = Buffer.from('lyrics');
+    fs.writeFileSync(sourcePath, audioBytes);
+    fs.writeFileSync(sidecarPath, sidecarBytes);
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db') });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const { preview, mutation } = await executeConsolidate(bundle, folderId, targetRoot, transferMode);
+    const targetPath = preview.items[0]!.targetPath;
+    const replaceWithSameBytes = (filePath: string, bytes: Buffer): void => {
+      const replacement = `${filePath}.replacement`;
+      fs.writeFileSync(replacement, bytes);
+      fs.renameSync(replacement, filePath);
+    };
+    replaceWithSameBytes(sourcePath, audioBytes);
+    replaceWithSameBytes(sidecarPath, sidecarBytes);
+
+    const restored = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+    expect(restored.statusCode, restored.body).toBe(200);
+    expect(MutationSchema.parse(restored.json()).items[0]?.status).toBe('RESTORED');
+    expect(fs.existsSync(targetPath)).toBe(false);
+    expect(fs.existsSync(path.join(targetRoot, 'Song.lrc'))).toBe(false);
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    expect(fs.readFileSync(sidecarPath)).toEqual(sidecarBytes);
+  });
+
   it('preserves changed Copy targets and missing-source Sidecar targets during Restore', async () => {
     const dataDir = tempDir('tunesync-copy-safe-restore-');
     const sourceRoot = path.join(dataDir, 'source');
@@ -649,6 +789,58 @@ describe('local folder transfer HTTP API', () => {
     expect(fs.readFileSync(targetPath)).toEqual(changedTargetBytes);
     expect(fs.readFileSync(targetLyricPath)).toEqual(changedLyricBytes);
     expect(fs.readFileSync(targetNotePath)).toEqual(noteBytes);
+  });
+
+  it.each(['Song.flac', 'Song.lrc'] as const)('does not grant Restore ownership when a racing Hardlink wins EEXIST for %s', async (racedTarget) => {
+    const dataDir = tempDir('tunesync-hardlink-eexist-owner-');
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const sidecarPath = path.join(sourceRoot, 'song.lrc');
+    fs.writeFileSync(sourcePath, taggedFlac('Song'));
+    fs.writeFileSync(sidecarPath, Buffer.from('lyrics'));
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      linkSync: (from, to) => {
+        if (path.basename(String(to)) === racedTarget) {
+          fs.linkSync(from, to);
+          throw Object.assign(new Error('target already exists'), { code: 'EEXIST' });
+        }
+        fs.linkSync(from, to);
+      },
+    };
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db'), fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const { mutation } = await executeConsolidate(bundle, folderId, targetRoot, 'HARDLINK');
+    expect(mutation.items[0]).toMatchObject(racedTarget === 'Song.flac'
+      ? { status: 'SKIPPED', restoreAvailable: false }
+      : { status: 'MOVED', restoreAvailable: true });
+    expect(mutation.items[0]?.sidecars).toMatchObject([{ status: racedTarget === 'Song.flac' ? 'PENDING' : 'SKIPPED' }]);
+    expect(fs.existsSync(sourcePath)).toBe(true);
+    expect(fs.existsSync(sidecarPath)).toBe(true);
+
+    if (racedTarget === 'Song.lrc') {
+      const restored = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/operations/${mutation.batch.id}/restore`, payload: {} });
+      expect(restored.statusCode, restored.body).toBe(200);
+      expect(restored.json().items[0]).toMatchObject({ status: 'RESTORED', restoreAvailable: false, sidecars: [{ status: 'SKIPPED' }] });
+      expect(fs.existsSync(path.join(targetRoot, 'Song.flac'))).toBe(false);
+      expect(fs.existsSync(path.join(targetRoot, 'Song.lrc'))).toBe(true);
+      return;
+    }
+
+    bundle.ctx.sqlite.prepare("UPDATE local_file_op_batches SET status = 'RUNNING', finished_at = NULL WHERE id = ?").run(mutation.batch.id);
+    bundle.ctx.sqlite.prepare("UPDATE local_file_op_items SET status = 'PENDING', error_message = NULL WHERE batch_id = ?").run(mutation.batch.id);
+    await bundle.app.close();
+    bundles.pop();
+    const restarted = await buildServer({ dataDir: path.join(dataDir, 'db') });
+    bundles.push(restarted);
+    const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${mutation.batch.id}` });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json().items[0]).toMatchObject({ status: 'MOVED', restoreAvailable: false, sidecars: [{ status: 'SKIPPED' }] });
+    expect(fs.existsSync(sourcePath)).toBe(true);
+    expect(fs.existsSync(sidecarPath)).toBe(true);
   });
 
   it('leaves Copy targets in place when their original audio source has disappeared', async () => {
@@ -768,6 +960,83 @@ describe('local folder transfer HTTP API', () => {
     expect(restore.statusCode).toBe(200);
     expect(restore.json().items[0].errorMessage).toBe('The source file is missing; the hardlink was left in place.');
     expect(fs.readFileSync(targetPath)).toEqual(sourceBytes);
+  });
+
+  it.each(['COPY', 'HARDLINK'] as const)('classifies %s targets without traversing an inaccessible source ancestor', async (transferMode) => {
+    const dataDir = tempDir('tunesync-transfer-source-independent-reconcile-');
+    const serverDataDir = path.join(dataDir, 'db');
+    const sourceRoot = path.join(dataDir, 'source');
+    const sourceDirectory = path.join(sourceRoot, 'Album');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceDirectory, { recursive: true });
+    fs.mkdirSync(targetRoot);
+    for (const name of ['valid', 'missing']) {
+      fs.writeFileSync(path.join(sourceDirectory, `${name}.flac`), taggedFlac(name));
+      fs.writeFileSync(path.join(sourceDirectory, `${name}.lrc`), Buffer.from(`${name} lyric`));
+    }
+    const bundle = await buildServer({ dataDir: serverDataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const batchId = `lopb_source_independent_${transferMode.toLowerCase()}`;
+    const now = Date.now();
+    bundle.ctx.db.insert(localFileOpBatches).values({
+      id: batchId, kind: 'ORGANIZE_RENAME', transferMode, status: 'RUNNING', targetRootPath: targetRoot,
+      optionsJson: '{}', warningsJson: '[]', totalItems: 2, movedCount: 0, skippedCount: 0,
+      failedCount: 0, restoredCount: 0, purgedCount: 0, createdAt: now, finishedAt: null,
+    }).run();
+    for (const name of ['valid', 'missing']) {
+      const sourcePath = path.join(sourceDirectory, `${name}.flac`);
+      const sourceSidecarPath = path.join(sourceDirectory, `${name}.lrc`);
+      const targetPath = path.join(targetRoot, `${name}.flac`);
+      const targetSidecarPath = path.join(targetRoot, `${name}.lrc`);
+      const sourceIdentity = fs.statSync(sourcePath, { bigint: true });
+      const sidecarIdentity = fs.statSync(sourceSidecarPath, { bigint: true });
+      const bytes = fs.readFileSync(sourcePath);
+      const sidecarBytes = fs.readFileSync(sourceSidecarPath);
+      const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+      const sidecarDigest = crypto.createHash('sha256').update(sidecarBytes).digest('hex');
+      let targetIdentity = `${sourceIdentity.dev}:${sourceIdentity.ino}`;
+      let targetSidecarIdentity = `${sidecarIdentity.dev}:${sidecarIdentity.ino}`;
+      if (name === 'valid') {
+        if (transferMode === 'COPY') {
+          fs.copyFileSync(sourcePath, targetPath);
+          fs.copyFileSync(sourceSidecarPath, targetSidecarPath);
+          const copied = fs.statSync(targetPath, { bigint: true });
+          const copiedSidecar = fs.statSync(targetSidecarPath, { bigint: true });
+          targetIdentity = `${copied.dev}:${copied.ino}`;
+          targetSidecarIdentity = `${copiedSidecar.dev}:${copiedSidecar.ino}`;
+        } else {
+          fs.linkSync(sourcePath, targetPath);
+          fs.linkSync(sourceSidecarPath, targetSidecarPath);
+        }
+      }
+      bundle.ctx.db.insert(localFileOpItems).values({
+        id: `lopi_${transferMode.toLowerCase()}_${name}`, batchId, folderId, folderName: 'source',
+        sourcePath, targetPath, keeperPath: null, fileSizeBytes: bytes.length,
+        modifiedAtMs: fs.statSync(sourcePath).mtimeMs, contentSha256: digest,
+        inodeKey: `${sourceIdentity.dev}:${sourceIdentity.ino}`, targetInodeKey: name === 'valid' ? targetIdentity : null,
+        sidecarsJson: JSON.stringify([{
+          sourcePath: sourceSidecarPath, targetPath: targetSidecarPath, status: 'PENDING',
+          sourceIdentity: `${sidecarIdentity.dev}:${sidecarIdentity.ino}`, targetIdentity: name === 'valid' ? targetSidecarIdentity : undefined,
+          fileSizeBytes: sidecarBytes.length, contentSha256: sidecarDigest,
+        }]),
+        temporaryFilesJson: '[]', sourceTrackIdsJson: '[]', status: 'PENDING', errorMessage: null,
+        createdAt: now, updatedAt: now,
+      }).run();
+    }
+    const inaccessible = path.join(sourceRoot, 'Album-hidden');
+    fs.renameSync(sourceDirectory, inaccessible);
+    fs.writeFileSync(sourceDirectory, Buffer.from('ancestor is now a file'));
+
+    await bundle.app.close();
+    bundles.pop();
+    const restarted = await buildServer({ dataDir: serverDataDir });
+    bundles.push(restarted);
+    const response = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+    expect(response.statusCode, response.body).toBe(200);
+    const items = response.json().items as Array<{ sourcePath: string; status: string; sidecars: Array<{ status: string }> }>;
+    expect(items.find((item) => item.sourcePath.endsWith('valid.flac'))).toMatchObject({ status: 'MOVED', sidecars: [{ status: 'MOVED' }] });
+    expect(items.find((item) => item.sourcePath.endsWith('missing.flac'))).toMatchObject({ status: 'SKIPPED', sidecars: [{ status: 'SKIPPED' }] });
   });
 
   it('reconciles completed, damaged, and absent Copy and Hardlink targets at startup', async () => {
