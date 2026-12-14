@@ -7,6 +7,7 @@ import type {
   LocalFolderOrganizePreviewInput,
   LocalFolderOrganizePreviewResultDto,
   LocalFolderOrganizePreviewStatus,
+  LocalFileOperationTransferMode,
   LocalMusicFolderDto,
 } from '@tunesync/shared';
 import { api } from '../api';
@@ -36,6 +37,7 @@ type OrganizeForm = {
   folderIds: string[];
   trackIds: string[] | null;
   locationMode: LocalFolderOrganizeLocationMode;
+  transferMode: LocalFileOperationTransferMode;
   targetRootPath: string;
   preset: PresetId;
   template: string;
@@ -70,6 +72,25 @@ const ORGANIZE_STATUS_KEYS: Record<LocalFolderOrganizePreviewStatus, Translation
   CONFLICT: 'localFolders.organize.status.CONFLICT',
   SKIPPED_MISSING_TAGS: 'localFolders.organize.status.SKIPPED_MISSING_TAGS',
   UNCHANGED: 'localFolders.organize.status.UNCHANGED',
+  UNSUPPORTED_HARDLINK: 'localFolders.organize.status.UNSUPPORTED_HARDLINK',
+};
+
+const ORGANIZE_STATUS_REASON_KEYS: Record<LocalFolderOrganizePreviewStatus, TranslationKey> = {
+  READY: 'localFolders.organize.reason.READY',
+  CONFLICT: 'localFolders.organize.reason.CONFLICT',
+  SKIPPED_MISSING_TAGS: 'localFolders.organize.reason.SKIPPED_MISSING_TAGS',
+  UNCHANGED: 'localFolders.organize.reason.UNCHANGED',
+  UNSUPPORTED_HARDLINK: 'localFolders.organize.reason.UNSUPPORTED_HARDLINK',
+};
+
+const ORGANIZE_STATUS_ENTRIES = Object.entries(ORGANIZE_STATUS_KEYS) as Array<
+  [LocalFolderOrganizePreviewStatus, TranslationKey]
+>;
+
+const TRANSFER_MODE_KEYS: Record<LocalFileOperationTransferMode, TranslationKey> = {
+  MOVE: 'localFolders.history.transferMove',
+  COPY: 'localFolders.history.transferCopy',
+  HARDLINK: 'localFolders.history.transferHardlink',
 };
 
 function makeInitialForm(
@@ -81,6 +102,7 @@ function makeInitialForm(
     folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
     trackIds: handoffTrackIds,
     locationMode: 'IN_PLACE',
+    transferMode: 'MOVE',
     targetRootPath: '',
     preset: 'classic',
     template: TEMPLATE_PRESETS.classic,
@@ -97,7 +119,7 @@ function toPreviewInput(form: OrganizeForm): LocalFolderOrganizePreviewInput {
     folderIds: form.folderIds,
     ...(form.trackIds ? { trackIds: form.trackIds } : {}),
     locationMode: form.locationMode,
-    transferMode: 'MOVE',
+    transferMode: form.transferMode,
     ...(form.locationMode === 'CONSOLIDATE' ? { targetRootPath: form.targetRootPath.trim() } : {}),
     template: form.template,
     conflictPolicy: form.conflictPolicy,
@@ -107,7 +129,7 @@ function toPreviewInput(form: OrganizeForm): LocalFolderOrganizePreviewInput {
 
 function statusTone(status: LocalFolderOrganizePreviewStatus): 'success' | 'warning' | 'neutral' {
   if (status === 'READY') return 'success';
-  if (status === 'CONFLICT' || status === 'SKIPPED_MISSING_TAGS') return 'warning';
+  if (status === 'CONFLICT' || status === 'SKIPPED_MISSING_TAGS' || status === 'UNSUPPORTED_HARDLINK') return 'warning';
   return 'neutral';
 }
 
@@ -168,6 +190,15 @@ export function LocalFolderOrganizeView({
 
   const previewItems = preview?.items ?? [];
   const readyItems = useMemo(() => previewItems.filter((item) => item.status === 'READY'), [previewItems]);
+  const statusCounts = useMemo(() => {
+    const counts = Object.fromEntries(ORGANIZE_STATUS_ENTRIES.map(([status]) => [status, 0])) as Record<
+      LocalFolderOrganizePreviewStatus,
+      number
+    >;
+    for (const item of previewItems) counts[item.status] += 1;
+    return counts;
+  }, [previewItems]);
+  const confirmationItems = previewItems.filter((item) => item.status !== 'READY' || item.reason);
   const previewCanRun = form.folderIds.length > 0 && Boolean(form.template.trim()) &&
     (form.locationMode === 'IN_PLACE' || Boolean(form.targetRootPath.trim()));
   const presetOptions: SelectOption[] = [
@@ -181,6 +212,11 @@ export function LocalFolderOrganizeView({
   const locationOptions: SelectOption[] = [
     { value: 'IN_PLACE', label: t('localFolders.organize.mode.inPlace') },
     { value: 'CONSOLIDATE', label: t('localFolders.organize.mode.consolidate') },
+  ];
+  const transferOptions: SelectOption[] = [
+    { value: 'MOVE', label: t(TRANSFER_MODE_KEYS.MOVE) },
+    { value: 'COPY', label: t(TRANSFER_MODE_KEYS.COPY), disabled: form.locationMode === 'IN_PLACE' },
+    { value: 'HARDLINK', label: t(TRANSFER_MODE_KEYS.HARDLINK), disabled: form.locationMode === 'IN_PLACE' },
   ];
   const conflictOptions: SelectOption[] = [
     { value: 'SKIP', label: t('localFolders.organize.conflict.skip') },
@@ -253,15 +289,15 @@ export function LocalFolderOrganizeView({
         expectedModifiedAtMs: item.expectedModifiedAtMs,
       })),
       includeSidecars: form.includeSidecars,
-      cleanupEmptyDirs: form.cleanupEmptyDirs,
+      cleanupEmptyDirs: form.transferMode === 'MOVE' && form.cleanupEmptyDirs,
       registerTargetFolderIfMissing: form.registerTargetFolderIfMissing,
     };
     setExecuting(true);
     try {
       const result = await api.executeLocalFolderOrganize(input);
       onFoldersChanged();
-      onNotify(t('localFolders.organize.executeFinished', {
-        moved: result.batch.movedCount,
+      onNotify(t(`localFolders.organize.executeFinished.${form.transferMode}`, {
+        completed: result.batch.movedCount,
         skipped: result.batch.skippedCount,
         failed: result.batch.failedCount,
       }), result.batch.failedCount > 0);
@@ -322,7 +358,27 @@ export function LocalFolderOrganizeView({
               value={form.locationMode}
               disabled={executing}
               options={locationOptions}
-              onValueChange={(value) => updateForm({ locationMode: value as LocalFolderOrganizeLocationMode })}
+              onValueChange={(value) => {
+                const locationMode = value as LocalFolderOrganizeLocationMode;
+                updateForm((current) => ({
+                  ...current,
+                  locationMode,
+                  ...(locationMode === 'IN_PLACE' ? { transferMode: 'MOVE' } : {}),
+                }));
+              }}
+            />
+          </FormField>
+
+          <FormField label={t('localFolders.organize.transferModeLabel')} help={t('localFolders.organize.transferModeHelp')}>
+            <Select
+              value={form.transferMode}
+              disabled={executing}
+              options={transferOptions}
+              onValueChange={(value) => updateForm((current) => ({
+                ...current,
+                transferMode: value as LocalFileOperationTransferMode,
+                ...(value === 'MOVE' ? {} : { cleanupEmptyDirs: false }),
+              }))}
             />
           </FormField>
 
@@ -414,19 +470,24 @@ export function LocalFolderOrganizeView({
                 disabled={executing}
                 onChange={(checked) => updateForm({ includeSidecars: checked })}
               />
-              <span>{t('localFolders.organize.includeSidecars')}</span>
+              <span>{t('localFolders.organize.includeSidecars', { transferMode: t(TRANSFER_MODE_KEYS[form.transferMode]) })}</span>
             </label>
             <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-zinc-300 cursor-pointer">
               <Switch
-                checked={form.cleanupEmptyDirs}
-                disabled={executing}
+                checked={form.cleanupEmptyDirs && form.transferMode === 'MOVE'}
+                disabled={executing || form.transferMode !== 'MOVE'}
                 onChange={(checked) => updateForm({ cleanupEmptyDirs: checked })}
               />
-              <span>{t('localFolders.organize.cleanupEmptyDirs')}</span>
+              <span>
+                {t('localFolders.organize.cleanupEmptyDirs')}
+                <span className="mt-1 block text-xs text-slate-500 dark:text-zinc-400">
+                  {t('localFolders.organize.cleanupEmptyDirsHelp')}
+                </span>
+              </span>
             </label>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-zinc-800 pt-3">
-            <span className="text-xs text-slate-500 dark:text-zinc-400">{t('localFolders.organize.moveOnly')}</span>
+            <span className="text-xs text-slate-500 dark:text-zinc-400">{t('localFolders.organize.transferInfo', { transferMode: t(TRANSFER_MODE_KEYS[form.transferMode]) })}</span>
             <Button
               variant="primary"
               size="sm"
@@ -449,6 +510,14 @@ export function LocalFolderOrganizeView({
               <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
                 {t('localFolders.organize.previewCounts', { total: preview.items.length, ready: readyItems.length })}
               </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {ORGANIZE_STATUS_ENTRIES.map(([status, key]) => (
+                  <span key={status} className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-zinc-400">
+                    <Pill tone={statusTone(status)}>{t(key)}</Pill>
+                    <span>{statusCounts[status]}</span>
+                  </span>
+                ))}
+              </div>
               {preview.locationMode === 'CONSOLIDATE' && preview.targetRootPath && (
                 <p className="mt-1 break-all font-mono text-[11px] text-slate-500 dark:text-zinc-400">
                   {preview.targetRootPath}
@@ -502,7 +571,9 @@ export function LocalFolderOrganizeView({
                         <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
                       </td>
                       <td className="max-w-xs break-words px-3 py-2 text-slate-600 dark:text-zinc-400">
-                        {item.reason ? localizeAlertMessage(item.reason, isEn) : '—'}
+                        {item.reason
+                          ? localizeAlertMessage(item.reason, isEn)
+                          : item.status === 'READY' ? '—' : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
                       </td>
                     </tr>
                   ))}
@@ -519,7 +590,10 @@ export function LocalFolderOrganizeView({
           if (!executing) setExecuteOpen(false);
         }}
         title={t('localFolders.organize.executeTitle')}
-        description={t('localFolders.organize.executeDescription', { count: readyItems.length })}
+        description={t('localFolders.organize.executeDescription', {
+          count: readyItems.length,
+          transferMode: t(TRANSFER_MODE_KEYS[preview?.transferMode ?? form.transferMode]),
+        })}
         size="md"
       >
         <div className="space-y-4">
@@ -527,15 +601,48 @@ export function LocalFolderOrganizeView({
             {preview?.targetRootPath ?? t('localFolders.organize.inPlaceSummary', { count: selectedFolders.length })}
           </p>
           <p className="text-sm text-slate-700 dark:text-zinc-300">
-            {t('localFolders.organize.confirmReadyCount', { count: readyItems.length })}
+            {t('localFolders.organize.confirmReadyCount', {
+              count: readyItems.length,
+              transferMode: t(TRANSFER_MODE_KEYS[preview?.transferMode ?? form.transferMode]),
+            })}
           </p>
+          <div className="flex flex-wrap gap-2">
+            {ORGANIZE_STATUS_ENTRIES.map(([status, key]) => (
+              <span key={status} className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-zinc-400">
+                <Pill tone={statusTone(status)}>{t(key)}</Pill>
+                <span>{statusCounts[status]}</span>
+              </span>
+            ))}
+          </div>
+          {confirmationItems.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                {t('localFolders.organize.confirmationReasons')}
+              </h4>
+              <div className="max-h-52 space-y-2 overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 p-3">
+                {confirmationItems.map((item) => (
+                  <div key={item.trackId} className="space-y-1 border-b border-slate-100 dark:border-zinc-800 pb-2 last:border-0 last:pb-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
+                      <span className="break-all font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</span>
+                    </div>
+                    <p className="break-words text-xs text-slate-600 dark:text-zinc-400">
+                      {item.reason ? localizeAlertMessage(item.reason, isEn) : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex justify-end gap-2 border-t border-slate-100 dark:border-zinc-800 pt-3">
             <Button variant="secondary" disabled={executing} onClick={() => setExecuteOpen(false)}>
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={executing} onClick={() => void executeOrganize()}>
               {!executing && <ArrowRight className="size-3.5" aria-hidden="true" />}
-              {executing ? t('localFolders.organize.executing') : t('localFolders.organize.executeConfirm')}
+              {executing
+                ? t(`localFolders.organize.executing.${form.transferMode}`)
+                : t(`localFolders.organize.executeConfirm.${form.transferMode}`)}
             </Button>
           </div>
         </div>

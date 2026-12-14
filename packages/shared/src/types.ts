@@ -1508,7 +1508,12 @@ export interface LocalFileOperationMutationDto {
 
 export type LocalFolderOrganizeLocationMode = 'IN_PLACE' | 'CONSOLIDATE';
 export type LocalFolderOrganizeConflictPolicy = 'SKIP' | 'APPEND_SUFFIX';
-export type LocalFolderOrganizePreviewStatus = 'READY' | 'CONFLICT' | 'SKIPPED_MISSING_TAGS' | 'UNCHANGED';
+export type LocalFolderOrganizePreviewStatus =
+  | 'READY'
+  | 'CONFLICT'
+  | 'SKIPPED_MISSING_TAGS'
+  | 'UNCHANGED'
+  | 'UNSUPPORTED_HARDLINK';
 
 export interface LocalFolderOrganizePreviewItemDto {
   trackId: string;
@@ -1524,7 +1529,7 @@ export interface LocalFolderOrganizePreviewItemDto {
 
 export interface LocalFolderOrganizePreviewResultDto {
   locationMode: LocalFolderOrganizeLocationMode;
-  transferMode: 'MOVE';
+  transferMode: LocalFileOperationTransferMode;
   template: string;
   targetRootPath: string | null;
   targetFolderRegistered: boolean;

@@ -49,6 +49,12 @@ const TRANSFER_MODE_KEYS: Record<LocalFileOperationTransferMode, TranslationKey>
   HARDLINK: 'localFolders.history.transferHardlink',
 };
 
+const TRANSFER_RESULT_KEYS: Record<LocalFileOperationTransferMode, TranslationKey> = {
+  MOVE: 'localFolders.history.resultMove',
+  COPY: 'localFolders.history.resultCopy',
+  HARDLINK: 'localFolders.history.resultHardlink',
+};
+
 const SIDECAR_STATUS_KEYS: Record<LocalFileOperationSidecarStatus, TranslationKey> = {
   PENDING: 'localFolders.history.sidecarStatusPending',
   MOVED: 'localFolders.history.sidecarStatusMoved',
@@ -66,6 +72,27 @@ function hasPendingSidecars(item: LocalFileOperationItemDto): boolean {
   return item.sidecars.some((sidecar) => sidecar.status === 'MOVED');
 }
 
+function itemStatusKey(
+  status: LocalFileOperationItemStatus,
+  batch: LocalFileOperationBatchDto,
+): TranslationKey {
+  if (status === 'MOVED' && batch.kind === 'ORGANIZE_RENAME') {
+    if (batch.transferMode === 'COPY') return 'localFolders.history.itemStatusCopied';
+    if (batch.transferMode === 'HARDLINK') return 'localFolders.history.itemStatusHardlinked';
+  }
+  return ITEM_STATUS_KEYS[status];
+}
+
+function sidecarStatusKey(
+  status: LocalFileOperationSidecarStatus,
+  transferMode: LocalFileOperationTransferMode,
+): TranslationKey {
+  if (status === 'MOVED') {
+    if (transferMode === 'COPY') return 'localFolders.history.sidecarStatusCopied';
+    if (transferMode === 'HARDLINK') return 'localFolders.history.sidecarStatusHardlinked';
+  }
+  return SIDECAR_STATUS_KEYS[status];
+}
 
 function canPurge(item: LocalFileOperationItemDto): boolean {
   return item.status === 'MOVED' || (
@@ -108,7 +135,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
       }
     } catch (error) {
       if (mountedRef.current && generation === requestGeneration.current) {
-        onNotify(error instanceof Error ? error.message : String(error), true);
+        onNotify(localizeAlertMessage(error instanceof Error ? error.message : String(error), isEn), true);
       }
     } finally {
       if (mountedRef.current && generation === requestGeneration.current) setLoading(false);
@@ -129,7 +156,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
       }
     } catch (error) {
       if (mountedRef.current && generation === requestGeneration.current && selectedBatchIdRef.current === batchId) {
-        onNotify(error instanceof Error ? error.message : String(error), true);
+        onNotify(localizeAlertMessage(error instanceof Error ? error.message : String(error), isEn), true);
       }
     }
   };
@@ -234,6 +261,20 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
           description={visibleDetail!.batch.warnings.map((warning) => localizeAlertMessage(warning, isEn)).join(' ')}
         />
       )}
+      {visibleDetail?.batch.kind === 'ORGANIZE_RENAME' && visibleDetail.batch.transferMode === 'COPY' && (
+        <AlertBanner
+          tone="info"
+          title={t('localFolders.history.copyRestoreTitle')}
+          description={t('localFolders.history.copyRestoreDesc')}
+        />
+      )}
+      {visibleDetail?.batch.kind === 'ORGANIZE_RENAME' && visibleDetail.batch.transferMode === 'HARDLINK' && (
+        <AlertBanner
+          tone="info"
+          title={t('localFolders.history.hardlinkRestoreTitle')}
+          description={t('localFolders.history.hardlinkRestoreDesc')}
+        />
+      )}
 
       {batches.length === 0 && !loading ? (
         <div className="rounded-xl border border-dashed border-slate-300 dark:border-zinc-700 py-10 text-center text-sm text-slate-500 dark:text-zinc-400">
@@ -259,7 +300,13 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                 <div className="mt-2 flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
                   <span>{t(BATCH_KIND_KEYS[batch.kind])}</span>
                   <span>{t(TRANSFER_MODE_KEYS[batch.transferMode])}</span>
-                  <span>{t('localFolders.history.batchCounts', { total: batch.totalItems, moved: batch.movedCount, skipped: batch.skippedCount, failed: batch.failedCount })}</span>
+                  <span>{t('localFolders.history.batchCounts', {
+                    total: batch.totalItems,
+                    completed: batch.movedCount,
+                    completedVerb: t(TRANSFER_RESULT_KEYS[batch.transferMode]),
+                    skipped: batch.skippedCount,
+                    failed: batch.failedCount,
+                  })}</span>
                 </div>
                 <div className="mt-1 text-[10.5px] text-slate-400 dark:text-zinc-500">{formatDate(batch.createdAt, isEn ? 'en-US' : 'zh-CN')}</div>
                 {batch.warnings.length > 0 && (
@@ -332,7 +379,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
                           <Pill tone={item.status === 'MOVED' || item.status === 'RESTORED' ? 'success' : item.status === 'FAILED' || item.status === 'SKIPPED' ? 'warning' : 'neutral'}>
-                            {t(ITEM_STATUS_KEYS[item.status])}
+                            {t(itemStatusKey(item.status, visibleDetail.batch))}
                           </Pill>
                           <span className="text-xs font-medium text-slate-900 dark:text-zinc-100">{item.folderName}</span>
                         </div>
@@ -364,7 +411,7 @@ export function LocalFileOperationHistoryView({ onNotify, onFoldersChanged }: Lo
                           {item.sidecars.map((sidecar) => (
                             <div key={sidecar.targetPath} className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
                               <Pill tone={sidecar.status === 'MOVED' ? 'warning' : sidecar.status === 'RESTORED' ? 'success' : 'neutral'}>
-                                {t(SIDECAR_STATUS_KEYS[sidecar.status])}
+                                {t(sidecarStatusKey(sidecar.status, visibleDetail.batch.transferMode))}
                               </Pill>
                               <span className="break-all font-mono text-slate-600 dark:text-zinc-400">{sidecar.sourcePath}</span>
                               <span aria-hidden="true" className="text-slate-400">→</span>

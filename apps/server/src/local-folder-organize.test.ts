@@ -81,7 +81,7 @@ async function registerFolder(bundle: ServerBundle, folderPath: string): Promise
 
 const PreviewResponseSchema = z.object({
   locationMode: z.enum(['IN_PLACE', 'CONSOLIDATE']),
-  transferMode: z.literal('MOVE'),
+  transferMode: z.enum(['MOVE', 'COPY', 'HARDLINK']),
   template: z.string(),
   targetRootPath: z.string().nullable(),
   targetFolderRegistered: z.boolean(),
@@ -92,7 +92,7 @@ const PreviewResponseSchema = z.object({
     folderName: z.string(),
     sourcePath: z.string(),
     targetPath: z.string(),
-    status: z.enum(['READY', 'CONFLICT', 'SKIPPED_MISSING_TAGS', 'UNCHANGED']),
+    status: z.enum(['READY', 'CONFLICT', 'SKIPPED_MISSING_TAGS', 'UNCHANGED', 'UNSUPPORTED_HARDLINK']),
     expectedFileSizeBytes: z.number(),
     expectedModifiedAtMs: z.number(),
     reason: z.string().nullable(),
@@ -240,17 +240,34 @@ describe('local folder organize HTTP API', () => {
     expect(fs.existsSync(item.targetPath)).toBe(false);
   });
 
-  it('requires MOVE and requires a root for Consolidate at the HTTP boundary', async () => {
+  it('rejects Copy and Hardlink for In-Place preview and execution requests', async () => {
     const dataDir = tempDir('tunesync-organize-contract-');
     const bundle = await buildServer({ dataDir });
     bundles.push(bundle);
     for (const transferMode of ['COPY', 'HARDLINK']) {
-      const response = await bundle.app.inject({
+      const preview = await bundle.app.inject({
         method: 'POST',
         url: '/api/local-folders/organize/preview',
-        payload: { folderIds: ['folder'], transferMode },
+        payload: { folderIds: ['folder'], locationMode: 'IN_PLACE', transferMode },
       });
-      expect(response.statusCode).toBe(400);
+      expect(preview.statusCode).toBe(400);
+
+      const execute = await bundle.app.inject({
+        method: 'POST',
+        url: '/api/local-folders/organize/execute',
+        payload: {
+          folderIds: ['folder'],
+          locationMode: 'IN_PLACE',
+          transferMode,
+          items: [{
+            trackId: 'track',
+            targetPath: '/music/target.flac',
+            expectedFileSizeBytes: 1,
+            expectedModifiedAtMs: 1,
+          }],
+        },
+      });
+      expect(execute.statusCode).toBe(400);
     }
     const missingRoot = await bundle.app.inject({
       method: 'POST',
@@ -258,6 +275,234 @@ describe('local folder organize HTTP API', () => {
       payload: { folderIds: ['folder'], locationMode: 'CONSOLIDATE' },
     });
     expect(missingRoot.statusCode).toBe(400);
+    const missingExecuteRoot = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        folderIds: ['folder'],
+        locationMode: 'CONSOLIDATE',
+        items: [{ trackId: 'track', targetPath: '/music/target.flac', expectedFileSizeBytes: 1, expectedModifiedAtMs: 1 }],
+      },
+    });
+    expect(missingExecuteRoot.statusCode).toBe(400);
+  });
+
+  it.each(['COPY', 'HARDLINK'] as const)(
+    'treats source-path and selected-source collisions as conflicts for %s',
+    async (transferMode) => {
+      const dataDir = tempDir(`tunesync-organize-${transferMode.toLowerCase()}-collisions-`);
+      const musicRoot = path.join(dataDir, 'music');
+      fs.mkdirSync(musicRoot);
+      fs.writeFileSync(path.join(musicRoot, 'A.flac'), taggedFlac('B'));
+      fs.writeFileSync(path.join(musicRoot, 'B.flac'), taggedFlac('C'));
+      fs.writeFileSync(path.join(musicRoot, 'same.flac'), taggedFlac('same'));
+      const bundle = await buildServer({ dataDir });
+      bundles.push(bundle);
+      const folderId = await registerFolder(bundle, musicRoot);
+      const options = {
+        folderIds: [folderId],
+        locationMode: 'CONSOLIDATE',
+        targetRootPath: musicRoot,
+        template: '<Title>',
+        transferMode,
+      };
+
+      const skipped = await previewOrganize(bundle, options);
+      expect(skipped.items.find((item) => item.sourcePath.endsWith('/A.flac')))
+        .toMatchObject({ targetPath: path.join(musicRoot, 'B.flac'), status: 'CONFLICT' });
+      expect(skipped.items.find((item) => item.sourcePath.endsWith('/same.flac')))
+        .toMatchObject({ targetPath: path.join(musicRoot, 'same.flac'), status: 'CONFLICT' });
+      expect(skipped.items.find((item) => item.sourcePath.endsWith('/B.flac'))?.status).toBe('READY');
+
+      const appended = await previewOrganize(bundle, { ...options, conflictPolicy: 'APPEND_SUFFIX' });
+      expect(appended.items.find((item) => item.sourcePath.endsWith('/A.flac')))
+        .toMatchObject({ targetPath: path.join(musicRoot, 'B (2).flac'), status: 'READY' });
+      expect(appended.items.find((item) => item.sourcePath.endsWith('/same.flac')))
+        .toMatchObject({ targetPath: path.join(musicRoot, 'same (2).flac'), status: 'READY' });
+    },
+  );
+
+  it.each(['COPY', 'HARDLINK'] as const)(
+    'reports an existing same-inode target as a conflict for %s',
+    async (transferMode) => {
+      const dataDir = tempDir(`tunesync-organize-${transferMode.toLowerCase()}-hardlink-collision-`);
+      const musicRoot = path.join(dataDir, 'music');
+      const targetRoot = path.join(dataDir, 'organized');
+      fs.mkdirSync(musicRoot);
+      fs.mkdirSync(targetRoot);
+      const sourcePath = path.join(musicRoot, 'Song.flac');
+      const targetPath = path.join(targetRoot, 'Artist', 'Song.flac');
+      fs.writeFileSync(sourcePath, taggedFlac('Song'));
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.linkSync(sourcePath, targetPath);
+      const bundle = await buildServer({ dataDir });
+      bundles.push(bundle);
+      const folderId = await registerFolder(bundle, musicRoot);
+
+      const preview = await previewOrganize(bundle, {
+        folderIds: [folderId],
+        locationMode: 'CONSOLIDATE',
+        targetRootPath: targetRoot,
+        template: '<Artist>/<Title>',
+        transferMode,
+      });
+      expect(preview.items[0]).toMatchObject({ targetPath, status: 'CONFLICT' });
+    },
+  );
+
+  it('preflights each selected hardlink against its rendered destination and reports unsupported links without fallback', async () => {
+    const dataDir = tempDir('tunesync-organize-hardlink-preflight-');
+    const musicRoot = path.join(dataDir, 'music');
+    const targetRoot = path.join(dataDir, 'organized');
+    fs.mkdirSync(musicRoot);
+    fs.mkdirSync(targetRoot);
+    fs.writeFileSync(path.join(musicRoot, 'one.flac'), taggedFlac('One'));
+    fs.writeFileSync(path.join(musicRoot, 'two.flac'), taggedFlac('Two'));
+    const unsupportedFs: Partial<LocalFileSystemAdapter> = {
+      linkSync: () => {
+        throw Object.assign(new Error('hardlinks unavailable'), { code: 'EPERM' });
+      },
+    };
+    const unsupportedBundle = await buildServer({ dataDir: path.join(dataDir, 'unsupported'), fileSystem: unsupportedFs });
+    bundles.push(unsupportedBundle);
+    const unsupportedFolderId = await registerFolder(unsupportedBundle, musicRoot);
+    const unsupported = await previewOrganize(unsupportedBundle, {
+      folderIds: [unsupportedFolderId],
+      locationMode: 'CONSOLIDATE',
+      targetRootPath: targetRoot,
+      template: '<Title>',
+      transferMode: 'HARDLINK',
+    });
+    expect(unsupported.items.map((item) => item.status)).toEqual(['UNSUPPORTED_HARDLINK', 'UNSUPPORTED_HARDLINK']);
+    expect(unsupported.items.every(
+      (item) => item.reason === 'The target filesystem does not permit hardlinks (EPERM).',
+    )).toBe(true);
+    expect(fs.readdirSync(musicRoot).sort()).toEqual(['one.flac', 'two.flac']);
+    expect(fs.readdirSync(targetRoot)).toEqual([]);
+    expect(fs.existsSync(path.join(targetRoot, 'One.flac'))).toBe(false);
+    expect(fs.existsSync(path.join(targetRoot, 'Two.flac'))).toBe(false);
+
+    const crossMountDataDir = tempDir('tunesync-organize-hardlink-cross-mount-');
+    const crossMusicRoot = path.join(crossMountDataDir, 'music');
+    const crossTargetRoot = path.join(crossMountDataDir, 'organized');
+    const crossTargetDirectory = path.join(crossTargetRoot, 'Album');
+    fs.mkdirSync(crossMusicRoot);
+    fs.mkdirSync(crossTargetDirectory, { recursive: true });
+    fs.writeFileSync(path.join(crossMusicRoot, 'cross.flac'), taggedFlac('Cross'));
+    const crossMountFs: Partial<LocalFileSystemAdapter> = {
+      statSync: (filePath) => {
+        const stats = fs.statSync(filePath);
+        return path.resolve(String(filePath)) === path.resolve(crossTargetDirectory)
+          ? Object.assign(stats, { dev: stats.dev + 1 })
+          : stats;
+      },
+      statBigintSync: (filePath) => {
+        const stats = fs.statSync(filePath, { bigint: true });
+        return path.resolve(String(filePath)) === path.resolve(crossTargetDirectory)
+          ? Object.assign(stats, { dev: stats.dev + 1n })
+          : stats;
+      },
+    };
+    const crossMountBundle = await buildServer({ dataDir: path.join(crossMountDataDir, 'db'), fileSystem: crossMountFs });
+    bundles.push(crossMountBundle);
+    const crossFolderId = await registerFolder(crossMountBundle, crossMusicRoot);
+    const crossMount = await previewOrganize(crossMountBundle, {
+      folderIds: [crossFolderId],
+      locationMode: 'CONSOLIDATE',
+      targetRootPath: crossTargetRoot,
+      template: 'Album/<Title>',
+      transferMode: 'HARDLINK',
+    });
+    expect(crossMount.items[0]).toMatchObject({
+      status: 'UNSUPPORTED_HARDLINK',
+      reason: 'Source and target are on different filesystems.',
+    });
+    expect(fs.existsSync(path.join(crossTargetRoot, 'Cross.flac'))).toBe(false);
+  });
+
+  it.each([
+    { blockedSource: 'Song.flac', expectedStatus: 'UNSUPPORTED_HARDLINK' },
+    { blockedSource: 'cover.jpg', expectedStatus: 'READY' },
+  ])('checks the selected source file even when an unrelated cover has different link permissions', async ({ blockedSource, expectedStatus }) => {
+    const dataDir = tempDir('tunesync-organize-hardlink-selected-source-');
+    const musicRoot = path.join(dataDir, 'music');
+    const targetRoot = path.join(dataDir, 'organized');
+    fs.mkdirSync(musicRoot, { recursive: true });
+    fs.mkdirSync(targetRoot);
+    fs.writeFileSync(path.join(musicRoot, 'cover.jpg'), Buffer.from('cover'));
+    fs.writeFileSync(path.join(musicRoot, 'Song.flac'), taggedFlac('Song'));
+    const fileSystem: Partial<LocalFileSystemAdapter> = {
+      readdirSync: (directory) => path.resolve(String(directory)) === path.resolve(musicRoot)
+        ? ['cover.jpg', 'Song.flac']
+        : fs.readdirSync(String(directory)),
+      linkSync: (sourcePath, targetPath) => {
+        if (path.basename(String(sourcePath)) === blockedSource) {
+          throw Object.assign(new Error('hardlinks unavailable for this source'), { code: 'EPERM' });
+        }
+        fs.linkSync(sourcePath, targetPath);
+      },
+    };
+    const bundle = await buildServer({ dataDir: path.join(dataDir, 'db'), fileSystem });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+
+    const preview = await previewOrganize(bundle, {
+      folderIds: [folderId],
+      locationMode: 'CONSOLIDATE',
+      targetRootPath: targetRoot,
+      template: '<Title>',
+      transferMode: 'HARDLINK',
+    });
+
+    expect(preview.items[0]?.status).toBe(expectedStatus);
+    if (expectedStatus === 'UNSUPPORTED_HARDLINK') {
+      expect(preview.items[0]?.reason).toBe('The target filesystem does not permit hardlinks (EPERM).');
+    }
+    expect(fs.readdirSync(targetRoot)).toEqual([]);
+    expect(fs.readdirSync(musicRoot).sort()).toEqual(['Song.flac', 'cover.jpg']);
+  });
+
+  it('rejects a Copy execution when its preview target becomes occupied', async () => {
+    const dataDir = tempDir('tunesync-organize-copy-stale-preview-');
+    const musicRoot = path.join(dataDir, 'music');
+    const targetRoot = path.join(dataDir, 'organized');
+    fs.mkdirSync(musicRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(musicRoot, 'loose.flac');
+    const audioBytes = taggedFlac('Song');
+    fs.writeFileSync(sourcePath, audioBytes);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = {
+      folderIds: [folderId],
+      locationMode: 'CONSOLIDATE',
+      targetRootPath: targetRoot,
+      template: '<Title>',
+      transferMode: 'COPY',
+    };
+    const preview = await previewOrganize(bundle, options);
+    const planned = preview.items[0]!;
+    expect(planned.status).toBe('READY');
+    const replacement = Buffer.from('created after preview');
+    fs.writeFileSync(planned.targetPath, replacement);
+
+    const execute = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        ...options,
+        items: [{
+          trackId: planned.trackId,
+          targetPath: planned.targetPath,
+          expectedFileSizeBytes: planned.expectedFileSizeBytes,
+          expectedModifiedAtMs: planned.expectedModifiedAtMs,
+        }],
+      },
+    });
+    expect(execute.statusCode).toBe(409);
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    expect(fs.readFileSync(planned.targetPath)).toEqual(replacement);
   });
 
   it('supports asynchronous preview and execute job responses', async () => {
