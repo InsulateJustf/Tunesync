@@ -73,7 +73,7 @@ afterEach(() => {
 });
 
 describe('local folder dedup scan', () => {
-  it('finds byte-identical tracks across folders and keeps the highest-priority folder', async () => {
+  it('finds Exact Duplicate tracks across folders and keeps the highest-priority folder', async () => {
     const dataDir = tempDir('tunesync-dedup-data-');
     const firstRoot = tempDir('tunesync-dedup-first-');
     const secondRoot = tempDir('tunesync-dedup-second-');

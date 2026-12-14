@@ -278,6 +278,10 @@ type OrganizeMoveUnit = { id: string; row: ItemRow; pairs: OrganizePathPair[]; s
 type OrganizeMoveStep = { id: string; stage: boolean };
 
 const HARDLINK_FALLBACK_WARNING = '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。';
+const AUDIO_FILE_EXTENSIONS: Record<string, true> = {
+  '.flac': true, '.mp3': true, '.m4a': true, '.wav': true, '.ogg': true, '.aac': true, '.alac': true, '.opus': true, '.wma': true,
+  '.aiff': true, '.aif': true, '.ape': true, '.wv': true, '.dsf': true, '.dff': true,
+};
 const INTERRUPTED_RECONCILE_WARNING = '服务启动时已按磁盘状态对账；未自动续跑此批次。';
 const TRANSFER_INTERRUPTED_RECONCILE_WARNING = 'The batch was reconciled against disk state at startup; unfinished work was not resumed.';
 
@@ -511,6 +515,36 @@ export class LocalFileOpsService {
     const selected = rows.filter((row) => wanted.has(row.id));
     if (selected.length !== wanted.size) throw new LocalFolderError('操作明细不属于此批次', 400);
     return selected;
+  }
+
+  private forEachIdChunk(ids: string[], action: (chunk: string[]) => void): void {
+    const chunkSize = 500;
+    for (let offset = 0; offset < ids.length; offset += chunkSize) {
+      action(ids.slice(offset, offset + chunkSize));
+    }
+  }
+
+  private selectTracksByIds(ids: string[]): TrackRow[] {
+    const rows: TrackRow[] = [];
+    this.forEachIdChunk(ids, (chunk) => {
+      rows.push(...this.ctx.db.select().from(localMusicTracks).where(inArray(localMusicTracks.id, chunk)).all());
+    });
+    return rows;
+  }
+
+  private selectTrackFoldersByIds(ids: string[]): Array<Pick<TrackRow, 'folderId'>> {
+    const rows: Array<Pick<TrackRow, 'folderId'>> = [];
+    this.forEachIdChunk(ids, (chunk) => {
+      rows.push(...this.ctx.db.select({ folderId: localMusicTracks.folderId })
+        .from(localMusicTracks).where(inArray(localMusicTracks.id, chunk)).all());
+    });
+    return rows;
+  }
+
+  private deleteTracksByIds(ids: string[]): void {
+    this.forEachIdChunk(ids, (chunk) => {
+      this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, chunk)).run();
+    });
   }
 
   private insertOperationItems(itemRows: Array<typeof localFileOpItems.$inferInsert>): void {
@@ -1121,17 +1155,24 @@ export class LocalFileOpsService {
     if (left.name === right.name) return true;
     if (left.name.toLowerCase() !== right.name.toLowerCase()) return false;
 
-    const directoryPath = left.dir;
-    const alternateName = `${left.name}${right.ext}`;
-    if (this.fs.readdirSync(directoryPath).includes(alternateName)) return false;
+    let rightIdentity: BigIntStats;
+    let directoryNames: string[];
     try {
-      return sameFileIdentity(
-        this.fs.lstatBigintSync(path.join(directoryPath, alternateName)),
-        this.fs.lstatBigintSync(rightPath),
-      );
+      rightIdentity = this.fs.lstatBigintSync(rightPath);
+      directoryNames = this.fs.readdirSync(left.dir);
     } catch {
       return false;
     }
+    for (const name of directoryNames) {
+      const candidate = path.parse(name);
+      if (candidate.name !== left.name || !AUDIO_FILE_EXTENSIONS[candidate.ext.toLowerCase()]) continue;
+      try {
+        if (!sameFileIdentity(this.fs.lstatBigintSync(path.join(left.dir, name)), rightIdentity)) return false;
+      } catch (error) {
+        if (errorCode(error) !== 'ENOENT') return false;
+      }
+    }
+    return true;
   }
 
   private sidecarPaths(audioPath: string): string[] {
@@ -1569,7 +1610,7 @@ export class LocalFileOpsService {
     }
     const folderRows = this.getFolderRows();
     const allIds = [...new Set([...trackIds, ...keeperIds])];
-    const trackRows = this.ctx.db.select().from(localMusicTracks).where(inArray(localMusicTracks.id, allIds)).all();
+    const trackRows = this.selectTracksByIds(allIds);
     const tracks = new Map(trackRows.map((row) => [row.id, row]));
     const paths = new Map<string, string>();
     for (const id of allIds) {
@@ -1756,12 +1797,15 @@ export class LocalFileOpsService {
               status = 'SKIPPED';
             } else {
               sourceSharesKeeper = sameFileIdentity(sourceIdentity, keeperIdentity);
-              if (sourceSharesKeeper && sourceIdentity.dev !== quarantineStat.dev) {
+              const sourceHasOtherLinks = sourceIdentity.nlink > 1n;
+              if ((sourceSharesKeeper || sourceHasOtherLinks) && sourceIdentity.dev !== quarantineStat.dev) {
                 status = 'SKIPPED';
-                message = '不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。';
+                message = sourceSharesKeeper
+                  ? '不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。'
+                  : '不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。';
               }
             }
-            if (status !== 'SKIPPED') {
+            if (status !== 'SKIPPED' && sourceIdentity) {
               const allKeeperPaths = [...keeperIds].map((id) => paths.get(id)!);
               const sidecarSources = input.includeSidecars
                 ? this.sidecarPaths(sourcePath).filter((sidecarPath) =>
@@ -1791,10 +1835,20 @@ export class LocalFileOpsService {
               const persistFallbackWarning = () => this.persistBatchWarning(batchId, batchWarnings, HARDLINK_FALLBACK_WARNING);
               const moveResult = this.moveNoReplace(sourcePath, targetPath, sourceStat, {
                 onFallback: persistFallbackWarning,
+                onPrepared: (snapshot) => this.persistTargetSnapshot(itemRow.id, snapshot),
                 onPublished: (identity) => {
-                  this.setItem(itemBeforeMove, { targetInodeKey: identityKey(identity) });
+                  const latestItem = this.ctx.db.select().from(localFileOpItems)
+                    .where(eq(localFileOpItems.id, itemRow.id)).get()!;
+                  const targetSnapshot = pathStat(this.fs, targetPath);
+                  if (!targetSnapshot?.isFile()) throw new Error('Published quarantine target could not be verified');
+                  this.persistReconciledTargetSnapshot(
+                    latestItem,
+                    targetSnapshot,
+                    identity,
+                    this.targetSnapshot(latestItem)?.contentSha256 ?? latestItem.contentSha256 ?? undefined,
+                  );
                 },
-                allowCrossDeviceCopy: !sourceSharesKeeper,
+                allowCrossDeviceCopy: !(sourceSharesKeeper || sourceIdentity.nlink > 1n),
                 onTemporaryOwned: (ownership) => this.persistTemporaryOwnership(itemRow.id, ownership),
                 onTemporaryRemoved: (temporaryPath) => this.removeTemporaryOwnership(itemRow.id, temporaryPath),
               });
@@ -1885,9 +1939,12 @@ export class LocalFileOpsService {
         }
         }
       } catch (error) {
-        if (errorCode(error) === 'EXDEV' && sourceSharesKeeper) {
+        if (errorCode(error) === 'EXDEV' && sourceIdentityForHistory &&
+          (sourceSharesKeeper || sourceIdentityForHistory.nlink > 1n)) {
           status = 'SKIPPED';
-          message = '不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。';
+          message = sourceSharesKeeper
+            ? '不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。'
+            : '不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。';
         } else {
           status = 'FAILED';
           message = operationFailureMessage(error);
@@ -1909,7 +1966,7 @@ export class LocalFileOpsService {
     }
 
     if (movedTrackIds.size > 0) {
-      this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, [...movedTrackIds])).run();
+      this.deleteTracksByIds([...movedTrackIds]);
       this.refreshFolderStats(affectedFolderIds);
     }
     const results = this.ctx.db.select().from(localFileOpItems).where(eq(localFileOpItems.batchId, batchId)).all();
@@ -1935,7 +1992,7 @@ export class LocalFileOpsService {
 
   async organizeTracks(input: OrganizeInput): Promise<LocalFileOperationMutationDto> {
     const trackIds = input.items.map((item) => item.trackId);
-    const rows = this.ctx.db.select().from(localMusicTracks).where(inArray(localMusicTracks.id, trackIds)).all();
+    const rows = this.selectTracksByIds(trackIds);
     const tracks = new Map(rows.map((row) => [row.id, row]));
     if (tracks.size !== trackIds.length) throw new LocalFolderError('A selected track is no longer indexed', 409);
     const folders = this.getFolderRows();
@@ -2507,7 +2564,7 @@ export class LocalFileOpsService {
             const targetIdentity = this.fs.lstatBigintSync(sidecar.targetPath);
             if (typeof sidecar.fileSizeBytes === 'number' && digest && target.size === sidecar.fileSizeBytes &&
               (sidecar.modifiedAtMs === undefined || target.mtimeMs === sidecar.modifiedAtMs) &&
-              (!sidecar.targetIdentity || hasIdentity(sidecar.targetIdentity, targetIdentity)) &&
+              Boolean(sidecar.targetIdentity && hasIdentity(sidecar.targetIdentity, targetIdentity)) &&
               this.hashFile(sidecar.targetPath) === digest.toLowerCase()) {
               return {
                 ...sidecar,
@@ -2616,7 +2673,7 @@ export class LocalFileOpsService {
           if (
             target.size === item.fileSizeBytes && expectedDigest &&
             (snapshot?.modifiedAtMs === undefined || target.mtimeMs === snapshot.modifiedAtMs) &&
-            (!expectedIdentity || hasIdentity(expectedIdentity, targetIdentity)) &&
+            Boolean(expectedIdentity && hasIdentity(expectedIdentity, targetIdentity)) &&
             this.hashFile(item.targetPath) === expectedDigest.toLowerCase()
           ) {
             this.persistReconciledTargetSnapshot(item, target, targetIdentity, expectedDigest.toLowerCase());
@@ -2687,8 +2744,21 @@ export class LocalFileOpsService {
         }
         if (target?.isFile() && item.targetInodeKey) {
           const targetIdentity = this.fs.lstatBigintSync(item.targetPath);
-          if (hasIdentity(item.targetInodeKey, targetIdentity)) {
-            if (!source?.isFile()) return { status: 'MOVED', message: null };
+          const targetSnapshot = this.targetSnapshot(item);
+          const expectedTargetMtime = targetSnapshot?.modifiedAtMs ??
+            (batch.kind === 'DEDUP_QUARANTINE' ? item.modifiedAtMs : undefined);
+          const expectedTargetDigest = targetSnapshot?.contentSha256 ?? item.contentSha256;
+          const snapshotMatches = target.size === (targetSnapshot?.fileSizeBytes ?? item.fileSizeBytes) &&
+            (expectedTargetMtime == null || target.mtimeMs === expectedTargetMtime) &&
+            (!expectedTargetDigest || this.hashFile(item.targetPath) === expectedTargetDigest.toLowerCase());
+          if (hasIdentity(item.targetInodeKey, targetIdentity) && snapshotMatches) {
+            if (!source?.isFile()) {
+              if (batch.kind === 'DEDUP_QUARANTINE') {
+                this.persistReconciledTargetSnapshot(item, target, targetIdentity,
+                  targetSnapshot?.contentSha256 ?? item.contentSha256 ?? undefined);
+              }
+              return { status: 'MOVED', message: null };
+            }
             const sourceIdentity = this.fs.lstatBigintSync(item.sourcePath);
             if (item.inodeKey && identityKey(sourceIdentity) !== item.inodeKey) {
               return { status: 'MOVED', message: null };
@@ -2708,17 +2778,35 @@ export class LocalFileOpsService {
         }
 
         if (!source && target?.isFile()) {
+          const targetIdentity = this.fs.lstatBigintSync(item.targetPath);
+          const targetSnapshot = this.targetSnapshot(item);
+          const expectedDigest = item.contentSha256 ?? targetSnapshot?.contentSha256;
+          const targetIdentityMatches = item.targetInodeKey
+            ? hasIdentity(item.targetInodeKey, targetIdentity)
+            : Boolean(targetSnapshot?.inodeKey && hasIdentity(targetSnapshot.inodeKey, targetIdentity));
+          const sourceIdentityMatches = !item.targetInodeKey && !targetSnapshot?.inodeKey && Boolean(
+            item.inodeKey && hasIdentity(item.inodeKey, targetIdentity) &&
+            (item.modifiedAtMs === null || target.mtimeMs === item.modifiedAtMs),
+          );
+          const digestMatches = Boolean(expectedDigest && this.hashFile(item.targetPath) === expectedDigest.toLowerCase());
+          const expectedTargetMtime = targetSnapshot?.modifiedAtMs ??
+            (batch.kind === 'DEDUP_QUARANTINE' ? item.modifiedAtMs : undefined);
+          const recordedSnapshotMatches = target.size === (targetSnapshot?.fileSizeBytes ?? item.fileSizeBytes) &&
+            (expectedTargetMtime == null || target.mtimeMs === expectedTargetMtime) &&
+            (!targetSnapshot?.contentSha256 || this.hashFile(item.targetPath) === targetSnapshot.contentSha256.toLowerCase());
+          const targetIdentityIsRecorded = Boolean(item.targetInodeKey || targetSnapshot?.inodeKey);
+          const identityProof = targetIdentityIsRecorded ? targetIdentityMatches : sourceIdentityMatches;
           if (
-            target.size !== item.fileSizeBytes ||
-            (item.targetInodeKey && !hasIdentity(item.targetInodeKey, this.fs.lstatBigintSync(item.targetPath))) ||
-            (item.contentSha256 && this.hashFile(item.targetPath) !== item.contentSha256.toLowerCase())
+            target.size !== item.fileSizeBytes || !recordedSnapshotMatches ||
+            (item.targetInodeKey && !targetIdentityMatches) ||
+            (expectedDigest && !digestMatches) ||
+            !(identityProof || digestMatches)
           ) {
             const message = '启动对账无法验证目标文件，已保留供人工核查。';
             warnings.add(message);
             return { status: 'FAILED', message };
           }
-          const targetIdentity = this.fs.lstatBigintSync(item.targetPath);
-          this.setItem(item, { targetInodeKey: identityKey(targetIdentity) });
+          this.persistReconciledTargetSnapshot(item, target, targetIdentity, expectedDigest?.toLowerCase());
           return { status: 'MOVED', message: null };
         }
         if (source?.isFile() && !target) return { status: 'SKIPPED', message: null };
@@ -2770,9 +2858,8 @@ export class LocalFileOpsService {
       }
     });
     if (matchingIds.length === 0) return;
-    const matchingRows = this.ctx.db.select({ folderId: localMusicTracks.folderId })
-      .from(localMusicTracks).where(inArray(localMusicTracks.id, matchingIds)).all();
-    this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, matchingIds)).run();
+    const matchingRows = this.selectTrackFoldersByIds(matchingIds);
+    this.deleteTracksByIds(matchingIds);
     for (const row of matchingRows) affectedFolderIds.add(row.folderId);
   }
 
@@ -2780,10 +2867,9 @@ export class LocalFileOpsService {
     if (!item.folderId) return;
     const recordedTrackIds = parseJson<string[]>(item.sourceTrackIdsJson, []);
     if (recordedTrackIds.length > 0) {
-      const rows = this.ctx.db.select({ id: localMusicTracks.id, folderId: localMusicTracks.folderId })
-        .from(localMusicTracks).where(inArray(localMusicTracks.id, recordedTrackIds)).all();
+      const rows = this.selectTrackFoldersByIds(recordedTrackIds);
       if (rows.length > 0) {
-        this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, rows.map((row) => row.id))).run();
+        this.deleteTracksByIds(recordedTrackIds);
         for (const row of rows) affectedFolderIds.add(row.folderId);
       }
       return;
@@ -2809,9 +2895,8 @@ export class LocalFileOpsService {
       return folder && canonicalIndexedPath(folder, candidate.relativePath) === sourcePath ? [candidate.id] : [];
     });
     if (aliases.length === 0) return;
-    const aliasRows = this.ctx.db.select({ folderId: localMusicTracks.folderId })
-      .from(localMusicTracks).where(inArray(localMusicTracks.id, aliases)).all();
-    this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, aliases)).run();
+    const aliasRows = this.selectTrackFoldersByIds(aliases);
+    this.deleteTracksByIds(aliases);
     for (const alias of aliasRows) affectedFolderIds.add(alias.folderId);
   }
 
@@ -3154,9 +3239,8 @@ export class LocalFileOpsService {
     const removeIndexedTracks = (itemId: string): void => {
       const indexedIds = indexedIdsByItem.get(itemId) ?? [];
       if (indexedIds.length === 0) return;
-      const indexedRows = this.ctx.db.select({ folderId: localMusicTracks.folderId })
-        .from(localMusicTracks).where(inArray(localMusicTracks.id, indexedIds)).all();
-      this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, indexedIds)).run();
+      const indexedRows = this.selectTrackFoldersByIds(indexedIds);
+      this.deleteTracksByIds(indexedIds);
       for (const indexedRow of indexedRows) affectedFolderIds.add(indexedRow.folderId);
     };
     for (const unit of units) {
@@ -3610,12 +3694,13 @@ export class LocalFileOpsService {
       try {
         if (row.status === 'MOVED') {
           if (this.validatePurgePath(batchRoot, row.targetPath)) {
-            const matchesSnapshot = this.matchesQuarantineSnapshot(
+            const targetSnapshot = this.targetSnapshot(row);
+            const matchesSnapshot = Boolean(row.targetInodeKey) && this.matchesQuarantineSnapshot(
               row.targetPath,
               row.targetInodeKey ?? undefined,
-              row.fileSizeBytes,
-              undefined,
-              row.contentSha256,
+              targetSnapshot?.fileSizeBytes ?? row.fileSizeBytes,
+              targetSnapshot?.modifiedAtMs ?? row.modifiedAtMs,
+              targetSnapshot?.contentSha256 ?? row.contentSha256,
             );
             if (!matchesSnapshot) {
               const message = '隔离音频文件已被替换或修改，未执行彻底清除。';

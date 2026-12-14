@@ -290,6 +290,29 @@ describe('local folder organize HTTP API', () => {
     }
   });
 
+  it('strips trailing dots from truncated directory segments in preview and execution', async () => {
+    const dataDir = tempDir('tunesync-organize-truncated-directory-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const sourcePath = path.join(musicRoot, 'loose.flac');
+    const audioBytes = taggedFlac('Song', { ALBUM: `${'a'.repeat(179)}.suffix` });
+    fs.writeFileSync(sourcePath, audioBytes);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<Album>/<Title>' };
+
+    const preview = await previewOrganize(bundle, options);
+    const item = preview.items[0]!;
+    const safeAlbum = 'a'.repeat(179);
+    expect(item.targetPath).toBe(path.join(musicRoot, safeAlbum, 'Song.flac'));
+    expect(path.basename(path.dirname(item.targetPath))).not.toMatch(/[. ]$/);
+
+    const mutation = await executeReadyItems(bundle, preview, options);
+    expect(mutation.items[0]?.status).toBe('MOVED');
+    expect(fs.readFileSync(item.targetPath)).toEqual(audioBytes);
+  });
+
   it('rejects Copy and Hardlink for In-Place preview and execution requests', async () => {
     const dataDir = tempDir('tunesync-organize-contract-');
     const bundle = await buildServer({ dataDir });
@@ -820,7 +843,7 @@ describe('local folder organize HTTP API', () => {
     expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
   });
 
-  it('recovers an unjournaled stage left by a rename-fallback interruption', async () => {
+  it('restores an unjournaled stage left by a rename-fallback interruption', async () => {
     const dataDir = tempDir('tunesync-organize-unjournaled-stage-');
     const musicRoot = path.join(dataDir, 'music');
     fs.mkdirSync(musicRoot);

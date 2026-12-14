@@ -52,13 +52,16 @@ interface LocalMusicFolderPanelProps {
   onImportFolderTracks: (folderName: string, tracks: ParsedTransferTrack[]) => void;
 }
 
-type LocalMusicFolderView = 'manage' | 'dedup' | 'organize' | 'history';
+export type LocalMusicFolderView = 'manage' | 'dedup' | 'organize' | 'history';
+
+export function parseLocalMusicFolderView(value: string | null): LocalMusicFolderView | null {
+  return value === 'manage' || value === 'dedup' || value === 'organize' || value === 'history'
+    ? value
+    : null;
+}
 
 function localViewFromLocation(): LocalMusicFolderView {
-  const requested = new URLSearchParams(window.location.search).get('localView');
-  return requested === 'manage' || requested === 'dedup' || requested === 'organize' || requested === 'history'
-    ? requested
-    : 'manage';
+  return parseLocalMusicFolderView(new URLSearchParams(window.location.search).get('localView')) ?? 'manage';
 }
 
 function downloadTextFile(fileName: string, content: string, mimeType: string) {

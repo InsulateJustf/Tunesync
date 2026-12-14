@@ -76,7 +76,10 @@ import {
   VideoMatchOptionsPanel,
 } from '../components/VideoMatchOptionsPanel';
 import { VideoEmbedPlayer, type VideoEmbedTarget } from '../components/VideoEmbedPlayer';
-import { LocalMusicFolderPanel } from '../components/LocalMusicFolderPanel';
+import {
+  LocalMusicFolderPanel,
+  parseLocalMusicFolderView,
+} from '../components/LocalMusicFolderPanel';
 import {
   AlertBanner,
   Button,
@@ -105,7 +108,6 @@ interface PlaylistTransferPageProps {
 }
 
 type MainTab = 'import' | 'export' | 'local_folders';
-type LocalMusicFolderView = 'manage' | 'dedup' | 'organize' | 'history';
 type ImportSourceMode = 'file' | 'link' | 'discogs';
 type TargetPlaylistMode = 'existing' | 'new';
 type ExportSourceMode = 'account' | 'link' | 'parsed';
@@ -266,19 +268,17 @@ function getActiveCandidate(
 
 function tabFromLocation(): MainTab {
   const params = new URLSearchParams(window.location.search);
-  const localView = params.get('localView');
-  if (localView === 'manage' || localView === 'dedup' || localView === 'organize' || localView === 'history') {
+  if (parseLocalMusicFolderView(params.get('localView')) !== null) {
     return 'local_folders';
   }
   const tab = params.get('transferTab');
   return tab === 'export' || tab === 'local_folders' ? tab : 'import';
 }
 
-function writeTransferTab(tab: MainTab, localView?: LocalMusicFolderView): void {
+function writeTransferTab(tab: MainTab): void {
   const url = new URL(window.location.href);
-  url.searchParams.set('transferTab', localView ? 'local_folders' : tab);
-  if (localView) url.searchParams.set('localView', localView);
-  else url.searchParams.delete('localView');
+  url.searchParams.set('transferTab', tab);
+  url.searchParams.delete('localView');
   window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
 }
 

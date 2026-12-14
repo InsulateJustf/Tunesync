@@ -301,12 +301,51 @@ describe('Web UI i18n Locale Packs', () => {
       .toBe('源文件已缺失，保留了复制目标。');
     expect(localizeAlertMessage('隔离音频文件已被替换或修改，未执行彻底清除。', true))
       .toBe('The quarantined audio file was replaced or modified; it was not purged.');
+    const combinedPurgeWarning = localizeAlertMessage(
+      '隔离音频文件已被替换或修改，未执行彻底清除。; 隔离伴随文件已被替换或修改，未执行彻底清除：song.lrc',
+      true,
+    );
+    expect(combinedPurgeWarning).toBe(
+      'The quarantined audio file was replaced or modified; it was not purged.; The quarantined sidecar was replaced or modified; it was not purged: song.lrc',
+    );
+    expect(combinedPurgeWarning).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(localizeAlertMessage('不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。', true))
+      .toBe('Cannot quarantine a hardlink that shares an inode with another path across filesystems.');
     expect(localizeAlertMessage('隔离伴随文件已被替换或修改，未执行彻底清除：Song.lrc', true))
       .toBe('The quarantined sidecar was replaced or modified; it was not purged: Song.lrc');
     expect(localizeAlertMessage('The source file no longer matches the recorded track; the copied target was left in place.', false))
       .toBe('源文件已不符合记录的曲目，保留了复制目标。');
     expect(localizeAlertMessage('The source file no longer matches the recorded track; the hardlink was left in place.', false))
       .toBe('源文件已不符合记录的曲目，保留了硬链接。');
+    const combinedRestoreWarnings = [
+      [
+        'The source file no longer matches the recorded track; the copied target was left in place.; The source Sidecar no longer matches the recorded file; the copied target was left in place: Song.lrc.',
+        '源文件已不符合记录的曲目，保留了复制目标。; 源伴随文件已不符合记录的文件，保留了复制目标：Song.lrc。',
+      ],
+      [
+        'The source file is missing; the copied target was left in place.; The Sidecar source is missing; its copied target was left in place: Song.lrc.',
+        '源文件已缺失，保留了复制目标。; 伴随文件源已缺失，保留了复制目标：Song.lrc。',
+      ],
+      [
+        'The source file no longer matches the recorded track; the hardlink was left in place.; The source Sidecar no longer matches the recorded file; the hardlink was left in place: Song.lrc.',
+        '源文件已不符合记录的曲目，保留了硬链接。; 源伴随文件已不符合记录的文件，保留了硬链接：Song.lrc。',
+      ],
+      [
+        'The source file is missing; the hardlink was left in place.; The Sidecar source is missing; its hardlink was left in place: Song.lrc.',
+        '源文件已缺失，保留了硬链接。; 伴随文件源已缺失，保留了硬链接：Song.lrc。',
+      ],
+      [
+        'The copied target no longer matches its recorded snapshot; it was left in place.; The copied Sidecar no longer matches its recorded snapshot; it was left in place: Song.lrc.',
+        '复制目标已不符合记录的文件快照，已保留原位。; 复制的伴随文件已不符合记录的文件快照，已保留原位：Song.lrc。',
+      ],
+      [
+        'The hardlink no longer matches the recorded source inode; it was left in place.; The Sidecar hardlink no longer matches the recorded source inode; it was left in place: Song.lrc.',
+        '硬链接已不再指向记录的源 inode，已保留原位。; 伴随文件硬链接已不再指向记录的源 inode，已保留原位：Song.lrc。',
+      ],
+    ];
+    for (const [message, expected] of combinedRestoreWarnings) {
+      expect(localizeAlertMessage(message, false)).toBe(expected);
+    }
     expect(localizeAlertMessage('The source Sidecar no longer matches the recorded file; the copied target was left in place: Song.lrc.', false))
       .toBe('源伴随文件已不符合记录的文件，保留了复制目标：Song.lrc。');
     expect(localizeAlertMessage('The source Sidecar no longer matches the recorded file; the hardlink was left in place: Song.lrc.', false))

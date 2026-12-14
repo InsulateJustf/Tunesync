@@ -1336,6 +1336,90 @@ describe('local folder transfer HTTP API', () => {
     }
   });
 
+  it('does not claim an identical Copy target without recorded publication identity', async () => {
+    const dataDir = tempDir('tunesync-copy-unproven-target-');
+    const serverDataDir = path.join(dataDir, 'server-data');
+    const sourceRoot = path.join(dataDir, 'source');
+    const targetRoot = path.join(dataDir, 'target');
+    fs.mkdirSync(sourceRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(sourceRoot, 'song.flac');
+    const sourceBytes = taggedFlac('Song');
+    fs.writeFileSync(sourcePath, sourceBytes);
+    const bundle = await buildServer({ dataDir: serverDataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, sourceRoot);
+    const preview = await previewConsolidate(bundle, folderId, targetRoot, 'COPY', false);
+    const targetPath = preview.items[0]!.targetPath;
+    let track = bundle.ctx.db.select().from(localMusicTracks).all()
+      .find((row) => row.relativePath === 'song.flac')!;
+    const indexedDigest = crypto.createHash('sha256').update(sourceBytes).digest('hex');
+    bundle.ctx.sqlite.prepare('UPDATE local_music_tracks SET content_sha256 = ? WHERE id = ?')
+      .run(indexedDigest, track.id);
+    track = bundle.ctx.db.select().from(localMusicTracks).all()
+      .find((row) => row.id === track.id)!;
+    expect(track.contentSha256).toBe(indexedDigest);
+    const sourceIdentity = fs.statSync(sourcePath, { bigint: true });
+    fs.writeFileSync(targetPath, sourceBytes);
+    fs.unlinkSync(sourcePath);
+    const batchId = 'lopb_copy_unproven_identity';
+    const now = Date.now();
+    bundle.ctx.db.insert(localFileOpBatches).values({
+      id: batchId,
+      kind: 'ORGANIZE_RENAME',
+      transferMode: 'COPY',
+      status: 'RUNNING',
+      targetRootPath: targetRoot,
+      optionsJson: '{}',
+      warningsJson: '[]',
+      totalItems: 1,
+      movedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      restoredCount: 0,
+      purgedCount: 0,
+      createdAt: now,
+      finishedAt: null,
+    }).run();
+    bundle.ctx.db.insert(localFileOpItems).values({
+      id: 'lopi_copy_unproven_identity',
+      batchId,
+      folderId,
+      folderName: path.basename(sourceRoot),
+      sourcePath,
+      targetPath,
+      keeperPath: null,
+      fileSizeBytes: sourceBytes.length,
+      modifiedAtMs: track.modifiedAtMs,
+      contentSha256: track.contentSha256,
+      inodeKey: `${sourceIdentity.dev}:${sourceIdentity.ino}`,
+      targetInodeKey: null,
+      sidecarsJson: '[]',
+      temporaryFilesJson: '[]',
+      sourceTrackIdsJson: JSON.stringify([track.id]),
+      status: 'PENDING',
+      errorMessage: null,
+      createdAt: now,
+      updatedAt: now,
+    }).run();
+
+    await bundle.app.close();
+    bundles.pop();
+    const restarted = await buildServer({ dataDir: serverDataDir });
+    bundles.push(restarted);
+    const detail = await restarted.app.inject({ method: 'GET', url: `/api/local-folders/operations/${batchId}` });
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json().items[0]).toMatchObject({ status: 'FAILED', restoreAvailable: false });
+    expect(restarted.ctx.db.select().from(localFileOpItems).all()
+      .find((row) => row.id === 'lopi_copy_unproven_identity')?.targetInodeKey).toBeNull();
+
+    const restore = await restarted.app.inject({
+      method: 'POST', url: `/api/local-folders/operations/${batchId}/restore`, payload: {},
+    });
+    expect(restore.statusCode, restore.body).toBe(200);
+    expect(fs.readFileSync(targetPath)).toEqual(sourceBytes);
+  });
+
   it('reconciles a published Copy target as restorable after a crash before journal publication', async () => {
     const dataDir = tempDir('tunesync-copy-publish-crash-');
     const serverDataDir = path.join(dataDir, 'server-data');

@@ -895,6 +895,7 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   '伴随文件恢复路径超出本地音乐目录': 'Sidecar restore path is outside its local music folder',
   '隔离音频文件已缺失。': 'The quarantined audio file is missing.',
   '隔离音频文件已被替换或修改，未执行彻底清除。': 'The quarantined audio file was replaced or modified; it was not purged.',
+  '不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。': 'Cannot quarantine a hardlink that shares an inode with another path across filesystems.',
   '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。': 'Hardlink-based moving was unavailable; TuneSync used a rename fallback. A concurrent target creation can be overwritten during this fallback.',
   '服务启动时已按磁盘状态对账；未自动续跑此批次。': 'Startup reconciliation checked the disk state; this batch was not resumed.',
   '启动对账发现伴随文件源与目标均存在，未删除任一文件。': 'Startup reconciliation found both sidecar paths; neither file was deleted.',
@@ -1230,6 +1231,12 @@ export function localizeAlertMessage(
           : `伴随文件传输失败：${failurePath}（${failureCode}）。`,
     );
     return text
+      .replace(/The source file no longer matches the recorded track; the copied target was left in place\./g, '源文件已不符合记录的曲目，保留了复制目标。')
+      .replace(/The source file no longer matches the recorded track; the hardlink was left in place\./g, '源文件已不符合记录的曲目，保留了硬链接。')
+      .replace(/The source file is missing; the copied target was left in place\./g, '源文件已缺失，保留了复制目标。')
+      .replace(/The source file is missing; the hardlink was left in place\./g, '源文件已缺失，保留了硬链接。')
+      .replace(/The copied target no longer matches its recorded snapshot; it was left in place\./g, '复制目标已不符合记录的文件快照，已保留原位。')
+      .replace(/The hardlink no longer matches the recorded source inode; it was left in place\./g, '硬链接已不再指向记录的源 inode，已保留原位。')
       .replace(/The selected source file could not be inspected \(([^)]+)\)\./g, '无法检查所选源文件（$1）。')
       .replace(/The target directory could not be inspected \(([^)]+)\)\./g, '无法检查目标目录（$1）。')
       .replace(/The target filesystem does not permit hardlinks \(([^)]+)\)\./g, '目标文件系统不允许创建硬链接（$1）。')
@@ -1330,6 +1337,8 @@ export function localizeAlertMessage(
     .replace(/重复文件(?:为空、缺失、不可读或)?自去重扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because it is empty, missing, unreadable, or changed since the deduplication scan.')
     .replace(/保留曲目缺失、不可读、为空或自扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because its keeper is missing, unreadable, empty, or changed since the scan.')
     .replace(/不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares the keeper inode across filesystems.')
+    .replace(/不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares an inode with another path across filesystems.')
+    .replace(/隔离音频文件已被替换或修改，未执行彻底清除。/g, 'The quarantined audio file was replaced or modified; it was not purged.')
     .replace(/隔离音频及伴随文件均已不存在，无文件可清除。/g, 'No quarantined audio or sidecar files remain to purge.')
     .replace(/隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。/g, 'The quarantined audio is missing; remaining sidecars can still be restored or purged.')
     .replace(/文件操作批次正在修改，请稍后重试/g, 'This file operation batch is being modified; try again shortly')
