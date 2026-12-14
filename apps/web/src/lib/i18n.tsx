@@ -1161,7 +1161,6 @@ const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
   'Unable to resolve the organize move dependency cycle': '无法规划整理移动中的循环依赖',
   'The staged track could not be placed; its owned stage file has been preserved for Restore.': '暂存曲目无法移至目标路径，已保留暂存文件以便恢复。',
   'The target path became occupied; the existing file was not overwritten.': '目标路径已被占用，未覆盖现有文件。',
-  'The source track changed or disappeared after preview; it was not moved.': '预览后源曲目已变化或消失，未执行移动。',
   'The source changed during a cross-device move; both source and target were retained.': '跨挂载点移动期间源文件发生变化，已保留源文件和目标文件。',
   'The target changed during a cross-device move; both paths were retained.': '跨挂载点移动期间目标文件发生变化，已保留两边文件。',
   'The original path is occupied; the owned staged track was preserved for a later Restore.': '原路径已被占用，已保留暂存曲目以便稍后恢复。',
@@ -1174,16 +1173,18 @@ const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
   'Source and target are on different filesystems.': '源目录与目标目录位于不同文件系统。',
   'No regular source file is available for a hardlink probe.': '没有可用于硬链接探测的普通源文件。',
   'The target already exists; no file was overwritten.': '目标路径已存在，未覆盖任何文件。',
-  'The source changed during the copy; both source and target were retained.': '复制期间源文件发生变化，已保留源文件和目标文件。',
+  'The source track changed or disappeared after preview; no file was transferred.': '预览后源曲目已变化或消失，未执行传输。',
+  'A source or target file disappeared during transfer.': '传输期间源文件或目标文件已消失。',
+  'A disk I/O error interrupted the transfer; original files were preserved.': '磁盘 I/O 错误中断了传输，已保留原始文件。',
+  'The source file changed after organize; the copied target was left in place.': '整理后源文件发生变化，已保留复制目标。',
+  'The source file changed after organize; the hardlink was left in place.': '整理后源文件发生变化，已保留硬链接。',
   'The copied target changed before transfer completed; both paths were retained.': '复制目标在传输完成前发生变化，已保留两边路径。',
   'The source changed during hardlink creation; both paths were retained.': '创建硬链接期间源文件发生变化，已保留两边路径。',
   'The hardlink target changed before transfer completed; both paths were retained.': '硬链接目标在传输完成前发生变化，已保留两边路径。',
   'The source file is missing; the copied target was left in place.': '源文件已缺失，保留了复制目标。',
-  'The copied target no longer matches its recorded snapshot; it was left in place.': '复制目标已不符合记录的文件快照，已保留原位。',
   'The source file is missing; the hardlink was left in place.': '源文件已缺失，保留了硬链接。',
+  'The copied target no longer matches its recorded snapshot; it was left in place.': '复制目标已不符合记录的文件快照，已保留原位。',
   'The hardlink no longer matches the recorded source inode; it was left in place.': '硬链接已不再指向记录的源 inode，已保留原位。',
-  'The original path is occupied; the copied target was left in place.': '原路径已被占用，保留了复制目标。',
-  'The original path is occupied; the hardlink was left in place.': '原路径已被占用，保留了硬链接。',
   'Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.': '启动对账发现复制目标的大小、修改时间或 SHA-256 不符，已保留文件供核查。',
   'Startup reconciliation found a hardlink target with an incorrect inode, size, or modification time; the file was preserved for review.': '启动对账发现硬链接目标的 inode、大小或修改时间不符，已保留文件供核查。',
   'The batch was reconciled against disk state at startup; unfinished work was not resumed.': '启动时已按磁盘状态对账此批次，未继续未完成的操作。',
@@ -1221,8 +1222,8 @@ export function localizeAlertMessage(
       /Sidecar transfer did not complete [(]([^)]+)[)]: ([^]*?)(?=; Sidecar transfer (?:did not complete [(]|failed:)|$)|Sidecar transfer failed: ([^]*?) [(]([A-Z0-9_-]+)[)][.](?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
       (_match, transferCode: string | undefined, transferPath: string | undefined, failurePath: string | undefined, failureCode: string | undefined) =>
         transferCode !== undefined
-          ? `伴随文件移动未完成（${transferCode}）：${transferPath}`
-          : `伴随文件移动失败：${failurePath}（${failureCode}）。`,
+          ? `伴随文件传输未完成（${transferCode}）：${transferPath}`
+          : `伴随文件传输失败：${failurePath}（${failureCode}）。`,
     );
     return text
       .replace(/The source directory could not be inspected \(([^)]+)\)\./g, '无法检查源目录（$1）。')
@@ -1230,6 +1231,14 @@ export function localizeAlertMessage(
       .replace(/The target filesystem does not permit hardlinks \(([^)]+)\)\./g, '目标文件系统不允许创建硬链接（$1）。')
       .replace(/The hardlink probe file could not be removed \(([^)]+)\)\./g, '无法删除硬链接探测文件（$1）。')
       .replace(/The filesystem does not permit hardlinks \(([^)]+)\)\./g, '文件系统不允许创建硬链接（$1）。')
+      .replace(/The target filesystem cannot publish the verified copy without risking an overwrite \(([^)]+)\)\./g, '目标文件系统无法在避免覆盖风险的情况下安全落位已校验副本（$1）。')
+      .replace(/The Sidecar source changed after organize; its copied target was left in place: (.+?)\.(?=;|$)/g, '整理后伴随文件源发生变化，已保留复制目标：$1。')
+      .replace(/The Sidecar source changed after organize; its hardlink was left in place: (.+?)\.(?=;|$)/g, '整理后伴随文件源发生变化，已保留硬链接：$1。')
+      .replace(/Transfer failed \(([^)]+)\): ([^;]+)/g, '传输失败（$1）：$2')
+      .replace(/The track (copy|hardlink) failed \(([^)]+)\)\./g, (_match, mode: string, result: string) =>
+        `曲目${mode === 'copy' ? '复制' : '硬链接'}失败（${result}）。`)
+      .replace(/The Sidecar could not be safely removed \(([^)]+)\): (.+?)\.(?=;|$)/g, '无法安全删除伴随文件（$1）：$2。')
+      .replace(/Startup reconciliation could not verify (?:the )?target file \(([^)]+)\); it was preserved for review\./g, '启动对账无法核验目标文件（$1），已保留文件供核查。')
       .replace(/The Sidecar source is missing; its copied target was left in place: (.+?)\.(?=;|$)/g, '伴随文件源已缺失，保留了复制目标：$1。')
       .replace(/The copied Sidecar no longer matches its recorded snapshot; it was left in place: (.+?)\.(?=;|$)/g, '复制的伴随文件已不符合记录的文件快照，已保留原位：$1。')
       .replace(/The Sidecar source is missing; its hardlink was left in place: (.+?)\.(?=;|$)/g, '伴随文件源已缺失，保留了硬链接：$1。')

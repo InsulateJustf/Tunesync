@@ -269,20 +269,20 @@ describe('Web UI i18n Locale Packs', () => {
       'Sidecar transfer did not complete (EXISTS): Song; Live.lrc; Sidecar transfer did not complete (EIO): Song.txt',
       false,
     );
-    expect(compoundSidecarWarning).toContain('伴随文件移动未完成（EXISTS）：Song; Live.lrc');
-    expect(compoundSidecarWarning).toContain('伴随文件移动未完成（EIO）：Song.txt');
+    expect(compoundSidecarWarning).toContain('伴随文件传输未完成（EXISTS）：Song; Live.lrc');
+    expect(compoundSidecarWarning).toContain('伴随文件传输未完成（EIO）：Song.txt');
     expect(compoundSidecarWarning).not.toContain('Sidecar transfer did not complete');
     const mixedSidecarWarning = localizeAlertMessage(
       'Sidecar transfer failed: Song (Live).lrc (EIO).; Sidecar transfer did not complete (EXISTS): Song (Live).txt',
       false,
     );
-    expect(mixedSidecarWarning).toBe('伴随文件移动失败：Song (Live).lrc（EIO）。; 伴随文件移动未完成（EXISTS）：Song (Live).txt');
+    expect(mixedSidecarWarning).toBe('伴随文件传输失败：Song (Live).lrc（EIO）。; 伴随文件传输未完成（EXISTS）：Song (Live).txt');
     expect(mixedSidecarWarning).not.toMatch(/Sidecar transfer (?:failed|did not complete)/);
     const reverseMixedSidecarWarning = localizeAlertMessage(
       'Sidecar transfer did not complete (EXISTS): Song; Live.lrc; Sidecar transfer failed: Song (Live).txt (EIO).',
       false,
     );
-    expect(reverseMixedSidecarWarning).toBe('伴随文件移动未完成（EXISTS）：Song; Live.lrc; 伴随文件移动失败：Song (Live).txt（EIO）。');
+    expect(reverseMixedSidecarWarning).toBe('伴随文件传输未完成（EXISTS）：Song; Live.lrc; 伴随文件传输失败：Song (Live).txt（EIO）。');
     expect(localizeAlertMessage('Source and target are on different filesystems.', false))
       .toBe('源目录与目标目录位于不同文件系统。');
     expect(localizeAlertMessage('IN_PLACE organization only supports MOVE transfer mode', false))
@@ -295,5 +295,19 @@ describe('Web UI i18n Locale Packs', () => {
       .toBe('伴随文件源已缺失，保留了硬链接：Song.lrc。');
     expect(localizeAlertMessage('Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.', false))
       .toBe('启动对账发现复制目标的大小、修改时间或 SHA-256 不符，已保留文件供核查。');
+    expect(localizeAlertMessage('The track copy failed (EIO).', false))
+      .toBe('曲目复制失败（EIO）。');
+    expect(localizeAlertMessage('Transfer failed (EIO): copy stream closed', false))
+      .toBe('传输失败（EIO）：copy stream closed');
+    expect(localizeAlertMessage('Sidecar transfer failed: Song.lrc (EACCES).', false))
+      .toBe('伴随文件传输失败：Song.lrc（EACCES）。');
+    expect(localizeAlertMessage('The Sidecar source changed after organize; its copied target was left in place: Song.lrc.', false))
+      .toBe('整理后伴随文件源发生变化，已保留复制目标：Song.lrc。');
+    expect(localizeAlertMessage('The Sidecar could not be safely removed (EPERM): Song.lrc.', false))
+      .toBe('无法安全删除伴随文件（EPERM）：Song.lrc。');
+    expect(localizeAlertMessage('The target filesystem cannot publish the verified copy without risking an overwrite (EIO).', false))
+      .toBe('目标文件系统无法在避免覆盖风险的情况下安全落位已校验副本（EIO）。');
+    expect(localizeAlertMessage('Startup reconciliation could not verify target file (EIO); it was preserved for review.', false))
+      .toBe('启动对账无法核验目标文件（EIO），已保留文件供核查。');
   });
 });
