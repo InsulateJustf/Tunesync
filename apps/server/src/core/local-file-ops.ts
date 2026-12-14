@@ -2429,7 +2429,8 @@ export class LocalFileOpsService {
               this.hashFile(sidecar.targetPath) === digest.toLowerCase()) return { ...sidecar, status: 'MOVED' };
           } else if (target.isFile() && batch.transferMode === 'HARDLINK') {
             const expectedIdentity = sidecar.targetIdentity ?? sidecar.sourceIdentity;
-            if (expectedIdentity && hasIdentity(expectedIdentity, this.fs.lstatBigintSync(sidecar.targetPath))) {
+            if (typeof sidecar.fileSizeBytes === 'number' && target.size === sidecar.fileSizeBytes &&
+              expectedIdentity && hasIdentity(expectedIdentity, this.fs.lstatBigintSync(sidecar.targetPath))) {
               return { ...sidecar, status: 'MOVED' };
             }
           }
@@ -2515,7 +2516,8 @@ export class LocalFileOpsService {
           }
         } else if (target.isFile() && batch.transferMode === 'HARDLINK') {
           const expectedIdentity = item.targetInodeKey ?? snapshot?.inodeKey ?? item.inodeKey ?? undefined;
-          if (expectedIdentity && hasIdentity(expectedIdentity, this.fs.lstatBigintSync(item.targetPath))) {
+          if (target.size === item.fileSizeBytes && expectedIdentity &&
+            hasIdentity(expectedIdentity, this.fs.lstatBigintSync(item.targetPath))) {
             return { status: 'MOVED', message: null };
           }
         }
