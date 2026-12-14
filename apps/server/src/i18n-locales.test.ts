@@ -283,5 +283,17 @@ describe('Web UI i18n Locale Packs', () => {
       false,
     );
     expect(reverseMixedSidecarWarning).toBe('伴随文件移动未完成（EXISTS）：Song; Live.lrc; 伴随文件移动失败：Song (Live).txt（EIO）。');
+    expect(localizeAlertMessage('Source and target are on different filesystems.', false))
+      .toBe('源目录与目标目录位于不同文件系统。');
+    expect(localizeAlertMessage('IN_PLACE organization only supports MOVE transfer mode', false))
+      .toBe('原地整理仅支持 MOVE 传输方式');
+    expect(localizeAlertMessage('The source directory could not be inspected (EACCES).', false))
+      .toBe('无法检查源目录（EACCES）。');
+    expect(localizeAlertMessage('The source file is missing; the copied target was left in place.', false))
+      .toBe('源文件已缺失，保留了复制目标。');
+    expect(localizeAlertMessage('The Sidecar source is missing; its hardlink was left in place: Song.lrc.', false))
+      .toBe('伴随文件源已缺失，保留了硬链接：Song.lrc。');
+    expect(localizeAlertMessage('Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.', false))
+      .toBe('启动对账发现复制目标的大小、修改时间或 SHA-256 不符，已保留文件供核查。');
   });
 });
