@@ -285,6 +285,8 @@ describe('Web UI i18n Locale Packs', () => {
     expect(reverseMixedSidecarWarning).toBe('伴随文件移动未完成（EXISTS）：Song; Live.lrc; 伴随文件移动失败：Song (Live).txt（EIO）。');
     expect(localizeAlertMessage('Source and target are on different filesystems.', false))
       .toBe('源目录与目标目录位于不同文件系统。');
+    expect(localizeAlertMessage('IN_PLACE organization only supports MOVE transfer mode', false))
+      .toBe('原地整理仅支持 MOVE 传输方式');
     expect(localizeAlertMessage('The source directory could not be inspected (EACCES).', false))
       .toBe('无法检查源目录（EACCES）。');
     expect(localizeAlertMessage('The source file is missing; the copied target was left in place.', false))

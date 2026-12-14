@@ -1170,6 +1170,7 @@ const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
   'Startup reconciliation preserved an owned stage file for Restore because its target identity did not match.': '启动对账发现目标文件身份不符，已保留暂存文件以便恢复。',
   'Startup reconciliation preserved an owned stage file for Restore; the planned target is not complete.': '启动对账发现计划目标尚未完成，已保留暂存文件以便恢复。',
   'Startup reconciliation found both the original file and its published target; neither was removed.': '启动对账发现原文件与已落位目标同时存在，未删除任一文件。',
+  'IN_PLACE organization only supports MOVE transfer mode': '原地整理仅支持 MOVE 传输方式',
   'Source and target are on different filesystems.': '源目录与目标目录位于不同文件系统。',
   'No regular source file is available for a hardlink probe.': '没有可用于硬链接探测的普通源文件。',
   'The target already exists; no file was overwritten.': '目标路径已存在，未覆盖任何文件。',
