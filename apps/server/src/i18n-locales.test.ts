@@ -311,6 +311,42 @@ describe('Web UI i18n Locale Packs', () => {
     expect(combinedPurgeWarning).not.toMatch(/[\u4e00-\u9fff]/);
     expect(localizeAlertMessage('不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。', true))
       .toBe('Cannot quarantine a hardlink that shares an inode with another path across filesystems.');
+
+    const joinedChineseSidecarWarnings = [
+      [
+        '伴随文件目标落位后发生变化，源文件与当前目标均已保留：song.lrc; 伴随文件目标落位后发生变化，源文件与当前目标均已保留：song.txt',
+        'The sidecar target changed after publication; the source and current target were preserved: song.lrc; The sidecar target changed after publication; the source and current target were preserved: song.txt',
+      ],
+      [
+        '隔离音频文件已被替换或修改，未执行彻底清除。; 隔离伴随文件已被替换或修改，未执行彻底清除：song.lrc; 隔离伴随文件已被替换或修改，未执行彻底清除：song.txt',
+        'The quarantined audio file was replaced or modified; it was not purged.; The quarantined sidecar was replaced or modified; it was not purged: song.lrc; The quarantined sidecar was replaced or modified; it was not purged: song.txt',
+      ],
+      [
+        '伴随文件迁移失败（EIO）：song.lrc; 伴随文件在迁移时发生变化，已跳过：song.txt',
+        'Sidecar move failed (song.lrc; EIO).; Skipped the sidecar because it changed during quarantine: song.txt',
+      ],
+      [
+        '伴随文件恢复失败（EACCES）：song.lrc; 伴随文件在恢复时发生变化，已跳过：song.txt',
+        'Sidecar restore failed (song.lrc; EACCES).; Skipped the sidecar because it changed during restore: song.txt',
+      ],
+      [
+        '文件操作失败（EIO）：song.lrc; 文件操作失败（EPERM）：song.txt',
+        'File operation failed (EIO).; File operation failed (EPERM).',
+      ],
+    ];
+    for (const [message, expected] of joinedChineseSidecarWarnings) {
+      const en = localizeAlertMessage(message, true);
+      expect(en).toBe(expected);
+      expect(en).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+
+    const joinedEnglishSidecarWarnings = [
+      'The original Sidecar path is occupied; the file was left in place: song.lrc; The Sidecar could not be restored: song.txt; Startup reconciliation preserved a staged Sidecar for Restore: song.flac',
+      '伴随文件原路径已被占用，未移动文件：song.lrc; 无法恢复伴随文件：song.txt; 启动对账已保留暂存伴随文件以便恢复：song.flac',
+    ];
+    const zhSidecarWarning = localizeAlertMessage(joinedEnglishSidecarWarnings[0], false);
+    expect(zhSidecarWarning).toBe(joinedEnglishSidecarWarnings[1]);
+    expect(zhSidecarWarning).not.toMatch(/Sidecar|Startup reconciliation/);
     expect(localizeAlertMessage('隔离伴随文件已被替换或修改，未执行彻底清除：Song.lrc', true))
       .toBe('The quarantined sidecar was replaced or modified; it was not purged: Song.lrc');
     expect(localizeAlertMessage('The source file no longer matches the recorded track; the copied target was left in place.', false))

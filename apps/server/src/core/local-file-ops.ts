@@ -23,6 +23,7 @@ import {
   localMusicTracks,
   type DbContext,
 } from '../db/index.js';
+import { SUPPORTED_AUDIO_EXTENSIONS } from './audio-tags.js';
 import { LocalFolderError, type LocalMusicFolderService } from './local-folder.js';
 
 export type LocalFileSystemAdapter = Omit<
@@ -278,10 +279,6 @@ type OrganizeMoveUnit = { id: string; row: ItemRow; pairs: OrganizePathPair[]; s
 type OrganizeMoveStep = { id: string; stage: boolean };
 
 const HARDLINK_FALLBACK_WARNING = '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。';
-const AUDIO_FILE_EXTENSIONS: Record<string, true> = {
-  '.flac': true, '.mp3': true, '.m4a': true, '.wav': true, '.ogg': true, '.aac': true, '.alac': true, '.opus': true, '.wma': true,
-  '.aiff': true, '.aif': true, '.ape': true, '.wv': true, '.dsf': true, '.dff': true,
-};
 const INTERRUPTED_RECONCILE_WARNING = '服务启动时已按磁盘状态对账；未自动续跑此批次。';
 const TRANSFER_INTERRUPTED_RECONCILE_WARNING = 'The batch was reconciled against disk state at startup; unfinished work was not resumed.';
 
@@ -517,16 +514,16 @@ export class LocalFileOpsService {
     return selected;
   }
 
-  private forEachIdChunk(ids: string[], action: (chunk: string[]) => void): void {
+  private forEachChunk<T>(items: readonly T[], action: (chunk: T[]) => void): void {
     const chunkSize = 500;
-    for (let offset = 0; offset < ids.length; offset += chunkSize) {
-      action(ids.slice(offset, offset + chunkSize));
+    for (let offset = 0; offset < items.length; offset += chunkSize) {
+      action(items.slice(offset, offset + chunkSize));
     }
   }
 
   private selectTracksByIds(ids: string[]): TrackRow[] {
     const rows: TrackRow[] = [];
-    this.forEachIdChunk(ids, (chunk) => {
+    this.forEachChunk(ids, (chunk) => {
       rows.push(...this.ctx.db.select().from(localMusicTracks).where(inArray(localMusicTracks.id, chunk)).all());
     });
     return rows;
@@ -534,7 +531,7 @@ export class LocalFileOpsService {
 
   private selectTrackFoldersByIds(ids: string[]): Array<Pick<TrackRow, 'folderId'>> {
     const rows: Array<Pick<TrackRow, 'folderId'>> = [];
-    this.forEachIdChunk(ids, (chunk) => {
+    this.forEachChunk(ids, (chunk) => {
       rows.push(...this.ctx.db.select({ folderId: localMusicTracks.folderId })
         .from(localMusicTracks).where(inArray(localMusicTracks.id, chunk)).all());
     });
@@ -542,16 +539,15 @@ export class LocalFileOpsService {
   }
 
   private deleteTracksByIds(ids: string[]): void {
-    this.forEachIdChunk(ids, (chunk) => {
+    this.forEachChunk(ids, (chunk) => {
       this.ctx.db.delete(localMusicTracks).where(inArray(localMusicTracks.id, chunk)).run();
     });
   }
 
   private insertOperationItems(itemRows: Array<typeof localFileOpItems.$inferInsert>): void {
-    const chunkSize = 500;
-    for (let offset = 0; offset < itemRows.length; offset += chunkSize) {
-      this.ctx.db.insert(localFileOpItems).values(itemRows.slice(offset, offset + chunkSize)).run();
-    }
+    this.forEachChunk(itemRows, (chunk) => {
+      this.ctx.db.insert(localFileOpItems).values(chunk).run();
+    });
   }
 
   private getFolderRows(): Map<string, FolderRow> {
@@ -1165,7 +1161,7 @@ export class LocalFileOpsService {
     }
     for (const name of directoryNames) {
       const candidate = path.parse(name);
-      if (candidate.name !== left.name || !AUDIO_FILE_EXTENSIONS[candidate.ext.toLowerCase()]) continue;
+      if (candidate.name !== left.name || !SUPPORTED_AUDIO_EXTENSIONS.has(candidate.ext.toLowerCase())) continue;
       try {
         if (!sameFileIdentity(this.fs.lstatBigintSync(path.join(left.dir, name)), rightIdentity)) return false;
       } catch (error) {
