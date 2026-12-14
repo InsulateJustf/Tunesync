@@ -220,6 +220,7 @@ CREATE TABLE IF NOT EXISTS local_music_folders (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   folder_path TEXT NOT NULL,
+  priority_order INTEGER NOT NULL DEFAULT 0,
   track_count INTEGER NOT NULL DEFAULT 0,
   lossless_count INTEGER NOT NULL DEFAULT 0,
   total_size_bytes INTEGER NOT NULL DEFAULT 0,
@@ -246,11 +247,61 @@ CREATE TABLE IF NOT EXISTS local_music_tracks (
   sample_rate_hz INTEGER,
   bit_depth INTEGER,
   bitrate_kbps INTEGER,
+  content_sha256 TEXT,
+  album_artist TEXT,
+  track_number INTEGER,
+  disc_number INTEGER,
+  has_embedded_tags INTEGER NOT NULL DEFAULT 0,
+  tag_schema_version INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_local_music_tracks_folder_relpath
   ON local_music_tracks(folder_id, relative_path);
+
+CREATE TABLE IF NOT EXISTS local_file_op_batches (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  transfer_mode TEXT NOT NULL DEFAULT 'MOVE',
+  status TEXT NOT NULL,
+  target_root_path TEXT,
+  options_json TEXT NOT NULL DEFAULT '{}',
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  total_items INTEGER NOT NULL DEFAULT 0,
+  moved_count INTEGER NOT NULL DEFAULT 0,
+  skipped_count INTEGER NOT NULL DEFAULT 0,
+  failed_count INTEGER NOT NULL DEFAULT 0,
+  restored_count INTEGER NOT NULL DEFAULT 0,
+  purged_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_local_file_op_batches_created_at
+  ON local_file_op_batches(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS local_file_op_items (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL REFERENCES local_file_op_batches(id) ON DELETE CASCADE,
+  folder_id TEXT REFERENCES local_music_folders(id) ON DELETE SET NULL,
+  folder_name TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  keeper_path TEXT,
+  file_size_bytes INTEGER NOT NULL,
+  modified_at_ms REAL NOT NULL,
+  content_sha256 TEXT,
+  inode_key TEXT,
+  target_inode_key TEXT,
+  sidecars_json TEXT NOT NULL DEFAULT '[]',
+  temporary_files_json TEXT NOT NULL DEFAULT '[]',
+  source_track_ids_json TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL,
+  error_message TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_local_file_op_items_batch_id
+  ON local_file_op_items(batch_id);
 
 CREATE TABLE IF NOT EXISTS media_music_classifications (
   track_key TEXT PRIMARY KEY,
@@ -416,6 +467,40 @@ export function createDb(dataDir: string, dbFileName = 'tunesync.db'): DbContext
   sqlite.exec(INIT_SQL);
 
   // Idempotent schema migrations for existing SQLite databases
+  const folderColumns = new Set(
+    (sqlite.prepare('PRAGMA table_info(local_music_folders)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  if (!folderColumns.has('priority_order')) {
+    sqlite.exec('ALTER TABLE local_music_folders ADD COLUMN priority_order INTEGER NOT NULL DEFAULT 0');
+  }
+  const localTrackColumns = new Set(
+    (sqlite.prepare('PRAGMA table_info(local_music_tracks)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  const localTrackMigrations = [
+    ['content_sha256', 'TEXT'],
+    ['album_artist', 'TEXT'],
+    ['track_number', 'INTEGER'],
+    ['disc_number', 'INTEGER'],
+    ['has_embedded_tags', 'INTEGER NOT NULL DEFAULT 0'],
+    ['tag_schema_version', 'INTEGER NOT NULL DEFAULT 0'],
+  ] as const;
+  for (const [name, definition] of localTrackMigrations) {
+    if (!localTrackColumns.has(name)) {
+      sqlite.exec(`ALTER TABLE local_music_tracks ADD COLUMN ${name} ${definition}`);
+    }
+  }
+  const localFileOpItemColumns = new Set(
+    (sqlite.prepare('PRAGMA table_info(local_file_op_items)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  if (!localFileOpItemColumns.has('temporary_files_json')) {
+    sqlite.exec("ALTER TABLE local_file_op_items ADD COLUMN temporary_files_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!localFileOpItemColumns.has('source_track_ids_json')) {
+    sqlite.exec("ALTER TABLE local_file_op_items ADD COLUMN source_track_ids_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!localFileOpItemColumns.has('target_inode_key')) {
+    sqlite.exec('ALTER TABLE local_file_op_items ADD COLUMN target_inode_key TEXT');
+  }
   const runColumns = sqlite.prepare('PRAGMA table_info(sync_runs)').all() as Array<{ name: string }>;
   if (!runColumns.some((c) => c.name === 'removed_count')) {
     sqlite.exec('ALTER TABLE sync_runs ADD COLUMN removed_count INTEGER NOT NULL DEFAULT 0');

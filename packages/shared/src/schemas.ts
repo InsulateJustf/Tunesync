@@ -1678,6 +1678,127 @@ export const CreateLocalMusicFolderSchema = z.object({
 });
 export type CreateLocalMusicFolderInput = z.infer<typeof CreateLocalMusicFolderSchema>;
 
+export const UpdateLocalMusicFolderSettingsSchema = z.object({
+  quarantineDir: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
+});
+export type UpdateLocalMusicFolderSettingsInput = z.infer<typeof UpdateLocalMusicFolderSettingsSchema>;
+
+export const ReorderLocalMusicFoldersSchema = z.object({
+  folderIds: z.array(z.string().trim().min(1)).min(1),
+});
+export type ReorderLocalMusicFoldersInput = z.infer<typeof ReorderLocalMusicFoldersSchema>;
+
+export const LocalFolderDedupScanSchema = z.object({
+  folderIds: z.array(z.string().trim().min(1)).min(1).refine(
+    (folderIds) => new Set(folderIds).size === folderIds.length,
+    '目录不能重复',
+  ),
+  keepStrategy: z.enum(['QUALITY_FIRST', 'FOLDER_PRIORITY']).default('QUALITY_FIRST'),
+  refreshBeforeScan: z.boolean().default(false),
+});
+export type LocalFolderDedupScanInput = z.infer<typeof LocalFolderDedupScanSchema>;
+
+export const LocalFolderDedupQuarantineItemSchema = z.object({
+  trackId: z.string().trim().min(1),
+  keeperTrackId: z.string().trim().min(1),
+  expectedFileSizeBytes: z.number().int().nonnegative(),
+  expectedModifiedAtMs: z.number().finite().nonnegative(),
+  keeperExpectedFileSizeBytes: z.number().int().nonnegative(),
+  keeperExpectedModifiedAtMs: z.number().finite().nonnegative(),
+});
+export type LocalFolderDedupQuarantineItemInput = z.infer<typeof LocalFolderDedupQuarantineItemSchema>;
+
+export const LocalFolderDedupQuarantineSchema = z.object({
+  keeperTrackIds: z.array(z.string().trim().min(1)).min(1).max(10_000).refine(
+    (trackIds) => new Set(trackIds).size === trackIds.length,
+    '保留曲目不能重复',
+  ),
+  items: z.array(LocalFolderDedupQuarantineItemSchema).min(1).max(1000).refine(
+    (items) => new Set(items.map((item) => item.trackId)).size === items.length,
+    '曲目不能重复',
+  ),
+  includeSidecars: z.boolean().optional().default(true),
+  cleanupEmptyDirs: z.boolean().optional().default(false),
+});
+export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQuarantineSchema>;
+
+const LocalFolderOrganizeBaseSchema = z.object({
+  folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
+    (folderIds) => new Set(folderIds).size === folderIds.length,
+    'Local Music Folders must be unique',
+  ),
+  trackIds: z.array(z.string().trim().min(1)).min(1).max(100_000).refine(
+    (trackIds) => new Set(trackIds).size === trackIds.length,
+    'Tracks must be unique',
+  ).optional(),
+  locationMode: z.enum(['IN_PLACE', 'CONSOLIDATE']).default('IN_PLACE'),
+  transferMode: z.enum(['MOVE', 'COPY', 'HARDLINK']).default('MOVE'),
+  targetRootPath: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')).optional(),
+  template: z.string().trim().min(1).max(2000).default('<AlbumArtist>/<Album>/<Track> - <Title>'),
+  conflictPolicy: z.enum(['SKIP', 'APPEND_SUFFIX']).default('SKIP'),
+  skipMissingCoreTags: z.boolean().default(true),
+});
+
+function refineOrganizeLocation(
+  input: z.infer<typeof LocalFolderOrganizeBaseSchema>,
+  ctx: z.RefinementCtx,
+): void {
+  if (input.locationMode === 'CONSOLIDATE' && !input.targetRootPath) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['targetRootPath'],
+      message: 'targetRootPath is required for CONSOLIDATE mode',
+    });
+  }
+  if (input.locationMode === 'IN_PLACE' && input.transferMode !== 'MOVE') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['transferMode'],
+      message: 'IN_PLACE organization only supports MOVE transfer mode',
+    });
+  }
+}
+
+export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeLocation);
+export type LocalFolderOrganizePreviewInput = z.infer<typeof LocalFolderOrganizePreviewSchema>;
+
+export const LocalFolderOrganizeExecuteItemSchema = z.object({
+  trackId: z.string().trim().min(1),
+  targetPath: z.string().trim().min(1).max(4000).refine((value) => !value.includes('\0')),
+  expectedFileSizeBytes: z.number().int().nonnegative(),
+  expectedModifiedAtMs: z.number().finite().nonnegative(),
+});
+export type LocalFolderOrganizeExecuteItemInput = z.infer<typeof LocalFolderOrganizeExecuteItemSchema>;
+
+export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeBaseSchema.extend({
+  items: z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(100_000).refine(
+    (items) => new Set(items.map((item) => item.trackId)).size === items.length,
+    'Tracks must be unique',
+  ),
+  includeSidecars: z.boolean().default(true),
+  cleanupEmptyDirs: z.boolean().default(false),
+  registerTargetFolderIfMissing: z.boolean().default(true),
+}).superRefine(refineOrganizeLocation);
+export type LocalFolderOrganizeExecuteInput = z.infer<typeof LocalFolderOrganizeExecuteSchema>;
+
+export const LocalFileOperationItemSelectionSchema = z.object({
+  itemIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
+    (itemIds) => new Set(itemIds).size === itemIds.length,
+    '操作明细不能重复',
+  ).optional(),
+});
+export type LocalFileOperationItemSelectionInput = z.infer<typeof LocalFileOperationItemSelectionSchema>;
+
+export const LocalFileOperationPurgeSchema = LocalFileOperationItemSelectionSchema.extend({
+  confirm: z.literal(true),
+});
+export type LocalFileOperationPurgeInput = z.infer<typeof LocalFileOperationPurgeSchema>;
+
+export const LocalFileOperationListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional().default(50),
+});
+export type LocalFileOperationListQuery = z.infer<typeof LocalFileOperationListQuerySchema>;
+
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   losslessOnly: QueryBoolSchema,

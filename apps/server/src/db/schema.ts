@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
@@ -216,6 +216,7 @@ export const localMusicFolders = sqliteTable('local_music_folders', {
   userId: text('user_id').notNull().default('default'),
   name: text('name').notNull(),
   folderPath: text('folder_path').notNull(),
+  priorityOrder: integer('priority_order').notNull().default(0),
   trackCount: integer('track_count').notNull().default(0),
   losslessCount: integer('lossless_count').notNull().default(0),
   totalSizeBytes: integer('total_size_bytes').notNull().default(0),
@@ -244,8 +245,58 @@ export const localMusicTracks = sqliteTable('local_music_tracks', {
   sampleRateHz: integer('sample_rate_hz'),
   bitDepth: integer('bit_depth'),
   bitrateKbps: integer('bitrate_kbps'),
+  contentSha256: text('content_sha256'),
+  albumArtist: text('album_artist'),
+  trackNumber: integer('track_number'),
+  discNumber: integer('disc_number'),
+  hasEmbeddedTags: integer('has_embedded_tags', { mode: 'boolean' }).notNull().default(false),
+  tagSchemaVersion: integer('tag_schema_version').notNull().default(0),
   updatedAt: integer('updated_at').notNull(),
 });
+
+export const localFileOpBatches = sqliteTable('local_file_op_batches', {
+  id: text('id').primaryKey(),
+  kind: text('kind').notNull(),
+  transferMode: text('transfer_mode').notNull().default('MOVE'),
+  status: text('status').notNull(),
+  targetRootPath: text('target_root_path'),
+  optionsJson: text('options_json').notNull().default('{}'),
+  warningsJson: text('warnings_json').notNull().default('[]'),
+  totalItems: integer('total_items').notNull().default(0),
+  movedCount: integer('moved_count').notNull().default(0),
+  skippedCount: integer('skipped_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  restoredCount: integer('restored_count').notNull().default(0),
+  purgedCount: integer('purged_count').notNull().default(0),
+  createdAt: integer('created_at').notNull(),
+  finishedAt: integer('finished_at'),
+}, (table) => ({
+  createdAtIndex: index('idx_local_file_op_batches_created_at').on(table.createdAt),
+}));
+
+export const localFileOpItems = sqliteTable('local_file_op_items', {
+  id: text('id').primaryKey(),
+  batchId: text('batch_id').notNull().references(() => localFileOpBatches.id, { onDelete: 'cascade' }),
+  folderId: text('folder_id').references(() => localMusicFolders.id, { onDelete: 'set null' }),
+  folderName: text('folder_name').notNull(),
+  sourcePath: text('source_path').notNull(),
+  targetPath: text('target_path').notNull(),
+  keeperPath: text('keeper_path'),
+  fileSizeBytes: integer('file_size_bytes').notNull(),
+  modifiedAtMs: real('modified_at_ms').notNull(),
+  contentSha256: text('content_sha256'),
+  inodeKey: text('inode_key'),
+  targetInodeKey: text('target_inode_key'),
+  sidecarsJson: text('sidecars_json').notNull().default('[]'),
+  temporaryFilesJson: text('temporary_files_json').notNull().default('[]'),
+  sourceTrackIdsJson: text('source_track_ids_json').notNull().default('[]'),
+  status: text('status').notNull(),
+  errorMessage: text('error_message'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, (table) => ({
+  batchIndex: index('idx_local_file_op_items_batch_id').on(table.batchId),
+}));
 
 export const mediaMusicClassifications = sqliteTable('media_music_classifications', {
   trackKey: text('track_key').primaryKey(), // `${platform}:${trackId}`

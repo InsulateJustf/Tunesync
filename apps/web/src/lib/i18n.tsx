@@ -849,6 +849,74 @@ export function localizeEventMessage(
 }
 
 const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
+  // Local Music Folders
+  '隔离目录设置参数无效': 'Invalid quarantine directory settings',
+  '目录优先级参数无效': 'Invalid local music folder priority settings',
+  '本地音乐目录参数无效': 'Invalid local music folder parameters',
+  '查询本地目录曲目参数无效': 'Invalid local music folder track query parameters',
+  '本地曲库比对参数无效': 'Invalid local music library match parameters',
+  '本地音乐目录不能与隔离目录重叠': 'Local music folders cannot overlap the quarantine directory',
+  '隔离目录不能与任何已注册本地音乐目录重叠': 'The quarantine directory cannot overlap a registered local music folder',
+  '目录优先级必须包含每个已注册目录且不能重复': 'Priority order must include every registered folder exactly once',
+  '该本地音乐目录已添加，可直接点击重新扫描': 'This local music folder is already added; rescan it from the folder list',
+  '创建本地音乐目录失败': 'Failed to create local music folder',
+  '隔离目录设置无法读取': 'Unable to read quarantine directory settings',
+  '隔离目录设置无效': 'Quarantine directory settings are invalid',
+  '本地音乐目录正在扫描，无法删除': 'A local music folder cannot be removed while it is being scanned',
+  '本地音乐目录正在扫描，请稍后重试': 'This local music folder is already being scanned; try again later',
+  '本地音乐目录不存在': 'Local music folder not found',
+  '所选本地音乐目录不存在': 'Selected local music folder not found',
+  '本地去重扫描参数无效': 'Invalid local deduplication scan parameters',
+  '去重隔离参数无效': 'Invalid deduplication quarantine parameters',
+  '操作历史查询参数无效': 'Invalid operation history query parameters',
+  '恢复操作参数无效': 'Invalid restore parameters',
+  '彻底清除操作必须明确确认': 'Permanent purge requires explicit confirmation',
+  '请先配置隔离目录': 'Configure a quarantine directory first',
+  '隔离路径不是文件夹': 'The quarantine path is not a directory',
+  '文件操作批次不存在': 'File operation batch not found',
+  '此批次类型不支持恢复': 'This batch type cannot be restored',
+  '仅隔离批次可以彻底清除': 'Only quarantine batches can be purged',
+  '操作明细不属于此批次': 'An operation item does not belong to this batch',
+  '曲目真实路径超出本地音乐目录': 'The real track path is outside its local music folder',
+  '文件在操作过程中已消失。': 'The file disappeared during the operation.',
+  '磁盘 I/O 错误，TuneSync 未继续操作该文件。': 'A disk I/O error occurred; TuneSync stopped operating on this file.',
+  '不能将任何保留曲目列入隔离名单': 'A keeper cannot be included in the quarantine selection',
+  '不能隔离与保留曲目相同的物理目录项': 'A physical directory entry shared with a keeper cannot be quarantined',
+  '同一物理曲目不能重复列入隔离名单': 'A physical track cannot appear more than once in a quarantine batch',
+  '隔离曲目或保留曲目已不在索引中': 'A selected duplicate or keeper is no longer indexed',
+  '隔离目标路径无效': 'Invalid quarantine target path',
+  '索引曲目路径无效': 'Invalid indexed track path',
+  '索引曲目路径超出本地音乐目录': 'Indexed track path is outside its local music folder',
+  '目标目录超出允许根目录': 'Target directory is outside the allowed root',
+  '目标路径中的目录组件不是文件夹': 'A target path component is not a directory',
+  '目标目录解析后超出允许根目录': 'Resolved target directory is outside the allowed root',
+  '隔离文件路径超出批次隔离目录': 'Quarantine file path is outside its batch root',
+  '伴随文件路径超出批次隔离目录': 'Sidecar path is outside its batch root',
+  '伴随文件恢复路径超出本地音乐目录': 'Sidecar restore path is outside its local music folder',
+  '隔离音频文件已缺失。': 'The quarantined audio file is missing.',
+  '隔离音频文件已被替换或修改，未执行彻底清除。': 'The quarantined audio file was replaced or modified; it was not purged.',
+  '不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。': 'Cannot quarantine a hardlink that shares an inode with another path across filesystems.',
+  '文件系统不支持硬链接移动，已降级为重命名；并发创建目标文件时，重命名可能覆盖该文件。': 'Hardlink-based moving was unavailable; TuneSync used a rename fallback. A concurrent target creation can be overwritten during this fallback.',
+  '服务启动时已按磁盘状态对账；未自动续跑此批次。': 'Startup reconciliation checked the disk state; this batch was not resumed.',
+  '启动对账发现伴随文件源与目标均存在，未删除任一文件。': 'Startup reconciliation found both sidecar paths; neither file was deleted.',
+  '启动对账发现伴随文件源与目标均存在且无法证明目标归属，未删除任一文件。': 'Startup reconciliation found both sidecar paths without proof of target ownership; neither file was deleted.',
+  '启动对账发现源文件与目标文件同时存在，未删除任一文件。': 'Startup reconciliation found both source and target files; neither file was deleted.',
+  '启动对账未找到源文件或目标文件，需人工核查。': 'Startup reconciliation found neither source nor target; manual review is required.',
+  '启动对账无法验证目标文件，已保留供人工核查。': 'Startup reconciliation could not verify the target file; it was preserved for manual review.',
+  '启动对账发现目标文件大小不匹配，已保留供人工核查。': 'Startup reconciliation found a target file with the wrong size; it was preserved for manual review.',
+  '启动对账无法验证目标硬链接身份，已保留供人工核查。': 'Startup reconciliation could not verify the target hardlink identity; it was preserved for manual review.',
+  '启动对账无法验证目标文件的 SHA-256，已保留供人工核查。': 'Startup reconciliation could not verify the target file SHA-256; it was preserved for manual review.',
+  '跨文件系统复制期间源文件发生变化；源文件与目标文件均已保留。': 'The source changed during a cross-filesystem copy; both source and target were preserved.',
+  '跨文件系统移动落位后目标发生变化；源文件与当前目标均已保留。': 'The cross-filesystem target changed after publication; the source and current target were preserved.',
+  '跨文件系统恢复期间源文件发生变化；隔离文件与恢复目标均已保留。': 'The source changed during cross-filesystem restore; both the quarantined file and restore target were preserved.',
+  '原始路径已有新文件，未覆盖。': 'A newer file exists at the original path; it was not overwritten.',
+  '原始本地音乐目录已移除，无法安全恢复。': 'The original local music folder is no longer registered; restore was skipped.',
+  '待清除路径超出批次隔离目录': 'Purge path is outside its batch quarantine root',
+  '无法验证待清除文件的真实路径': 'Unable to verify the real path of a file selected for purge',
+  '待清除文件的真实路径超出批次隔离目录': 'A file selected for purge resolves outside its batch quarantine root',
+  '隔离文件真实路径超出批次隔离目录': 'A quarantine file resolves outside its batch root',
+  '无法验证隔离文件的真实路径': 'Unable to verify the real path of a quarantined file',
+
   // Auth & Security
   '请输入访问密码': 'Please enter the access password',
   '登录失败': 'Sign in failed',
@@ -1070,6 +1138,63 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
   'YouTube Music 新建歌单失败：未返回歌单 ID，请检查 Cookie 是否有效': 'Failed to create YouTube Music playlist: no ID returned; check your cookie',
 };
 
+const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
+  'The track has no embedded Core Tags.': '曲目缺少内嵌核心标签。',
+  'The source path already matches the template.': '源路径已符合模板，无需变更。',
+  'The target path already exists.': '目标路径已存在。',
+  'The target path belongs to a track that will not move.': '目标路径被本批次不会移走的曲目占用。',
+  'The same physical source path was selected more than once.': '同一实际源路径被重复选择。',
+  'Organize preview request is invalid': '整理预览请求无效',
+  'Organize execution request is invalid': '整理执行请求无效',
+  'Target root must not overlap the Quarantine directory': '目标根目录不能与隔离目录重叠',
+  'A selected track is not in the requested Local Music Folders': '所选曲目不在指定的本地音乐目录中',
+  'A selected track is not in the organize preview': '所选曲目不在本次整理预览中',
+  'A selected track is outside the requested Local Music Folders': '所选曲目超出指定的本地音乐目录',
+  'A selected track is no longer indexed': '所选曲目已不在索引中',
+  'A selected track no longer belongs to a Local Music Folder': '所选曲目已不属于任何本地音乐目录',
+  'The rendered target path escaped its allowed root': '模板生成的目标路径超出允许的根目录',
+  'The requested target path is outside its allowed root': '请求的目标路径超出允许的根目录',
+  'The organize preview is stale; preview the selected tracks again': '整理预览已失效，请重新预览所选曲目',
+  'The organize preview is stale or the requested target does not match its template.': '整理预览已失效，或请求的目标路径与模板不符。',
+  'Multiple organize items target the same path': '多首待整理曲目的目标路径相同',
+  'A physical source file was selected more than once': '同一实际源文件被重复选择',
+  'The source Local Music Folder no longer exists': '源本地音乐目录已不存在',
+  'The original Local Music Folder no longer exists': '原本地音乐目录已不存在',
+  'Unable to resolve the organize move dependency cycle': '无法规划整理移动中的循环依赖',
+  'The staged track could not be placed; its owned stage file has been preserved for Restore.': '暂存曲目无法移至目标路径，已保留暂存文件以便恢复。',
+  'The target path became occupied; the existing file was not overwritten.': '目标路径已被占用，未覆盖现有文件。',
+  'The source changed during a cross-device move; both source and target were retained.': '跨挂载点移动期间源文件发生变化，已保留源文件和目标文件。',
+  'The target changed during a cross-device move; both paths were retained.': '跨挂载点移动期间目标文件发生变化，已保留两边文件。',
+  'The original path is occupied; the owned staged track was preserved for a later Restore.': '原路径已被占用，已保留暂存曲目以便稍后恢复。',
+  'The original path has a newer file; the organized track was left in place.': '原路径已有新文件，已保留整理后的曲目，未覆盖原路径。',
+  'The organized track is missing or changed; it was not restored.': '整理后的曲目已缺失或发生变化，未执行恢复。',
+  'Startup reconciliation preserved an owned stage file for Restore because its target identity did not match.': '启动对账发现目标文件身份不符，已保留暂存文件以便恢复。',
+  'Startup reconciliation preserved an owned stage file for Restore; the planned target is not complete.': '启动对账发现计划目标尚未完成，已保留暂存文件以便恢复。',
+  'Startup reconciliation found both the original file and its published target; neither was removed.': '启动对账发现原文件与已落位目标同时存在，未删除任一文件。',
+  'IN_PLACE organization only supports MOVE transfer mode': '原地整理仅支持 MOVE 传输方式',
+  'Source and target are on different filesystems.': '源目录与目标目录位于不同文件系统。',
+  'The source changed during the copy; both source and target were retained.': '复制期间源文件发生变化；已保留源文件和目标文件。',
+  'The target path is unsafe to remove; it was left in place.': '目标路径不适合安全删除，已保留原位。',
+  'The selected source path is not a regular file.': '所选源路径不是普通文件。',
+  'The target already exists; no file was overwritten.': '目标路径已存在，未覆盖任何文件。',
+  'The source track changed or disappeared after preview; no file was transferred.': '预览后源曲目已变化或消失，未执行传输。',
+  'A source or target file disappeared during transfer.': '传输期间源文件或目标文件已消失。',
+  'A disk I/O error interrupted the transfer; original files were preserved.': '磁盘 I/O 错误中断了传输，已保留原始文件。',
+  'The copied target changed before transfer completed; both paths were retained.': '复制目标在传输完成前发生变化，已保留两边路径。',
+  'The source changed during hardlink creation; both paths were retained.': '创建硬链接期间源文件发生变化，已保留两边路径。',
+  'The hardlink target changed before transfer completed; both paths were retained.': '硬链接目标在传输完成前发生变化，已保留两边路径。',
+  'The source file is missing; the copied target was left in place.': '源文件已缺失，保留了复制目标。',
+  'The source file no longer matches the recorded track; the copied target was left in place.': '源文件已不符合记录的曲目，保留了复制目标。',
+  'The selected source file could not be inspected (EACCES).': '无法检查所选源文件（EACCES）。',
+  'The source file is missing; the hardlink was left in place.': '源文件已缺失，保留了硬链接。',
+  'The source file no longer matches the recorded track; the hardlink was left in place.': '源文件已不符合记录的曲目，保留了硬链接。',
+  'The copied target no longer matches its recorded snapshot; it was left in place.': '复制目标已不符合记录的文件快照，已保留原位。',
+  'The hardlink no longer matches the recorded source inode; it was left in place.': '硬链接已不再指向记录的源 inode，已保留原位。',
+  'Startup reconciliation found a copied target with an incorrect size, modification time, or SHA-256; the file was preserved for review.': '启动对账发现复制目标的大小、修改时间或 SHA-256 不符，已保留文件供核查。',
+  'Startup reconciliation found a hardlink target with an incorrect inode, size, or modification time; the file was preserved for review.': '启动对账发现硬链接目标的 inode、大小或修改时间不符，已保留文件供核查。',
+  'The batch was reconciled against disk state at startup; unfinished work was not resumed.': '启动时已按磁盘状态对账此批次，未继续未完成的操作。',
+};
+
 /**
  * Central localizer for backend API responses, errors, toasts, and inline AlertBanners.
  * Covers exact backend messages, parameterized templates, and delegates to domain localizers.
@@ -1079,9 +1204,77 @@ export function localizeAlertMessage(
   isEn: boolean,
 ): string {
   if (!raw) return '';
-  if (!isEn) return raw;
 
   const trimmed = raw.trim();
+  const staleDedupWarning = trimmed.match(/^(\d+) indexed track\(s\) changed or missing since the last scan and were skipped\.$/);
+  if (staleDedupWarning) return isEn
+    ? `Skipped ${staleDedupWarning[1]} indexed track(s) that changed or went missing since the last scan.`
+    : `上次扫描后有 ${staleDedupWarning[1]} 首曲目已更改或缺失，已跳过。`;
+  const hashDedupWarning = trimmed.match(/^(\d+) track\(s\) changed or could not be read while calculating duplicate hashes\.$/);
+  if (hashDedupWarning) return isEn
+    ? `Skipped ${hashDedupWarning[1]} track(s) that changed or could not be read while calculating duplicate hashes.`
+    : `计算重复曲目哈希时有 ${hashDedupWarning[1]} 首曲目已更改或无法读取，已跳过。`;
+  if (!isEn) {
+    const exact = EXACT_ALERT_TRANSLATIONS_ZH[trimmed];
+    if (exact) return exact;
+    let text = raw;
+    if (trimmed.includes('; ')) {
+      for (const english in EXACT_ALERT_TRANSLATIONS_ZH) {
+        text = text.replaceAll(english, EXACT_ALERT_TRANSLATIONS_ZH[english]!);
+      }
+    }
+    text = text.replace(
+      /Sidecar transfer did not complete [(]([^)]+)[)]: ([^]*?)(?=; Sidecar transfer (?:did not complete [(]|failed:)|$)|Sidecar transfer failed: ([^]*?) [(]([A-Z0-9_-]+)[)][.](?=; Sidecar transfer (?:did not complete [(]|failed:)|$)/g,
+      (_match, transferCode: string | undefined, transferPath: string | undefined, failurePath: string | undefined, failureCode: string | undefined) =>
+        transferCode !== undefined
+          ? `伴随文件传输未完成（${transferCode}）：${transferPath}`
+          : `伴随文件传输失败：${failurePath}（${failureCode}）。`,
+    );
+    return text
+      .replace(/The source file no longer matches the recorded track; the copied target was left in place\./g, '源文件已不符合记录的曲目，保留了复制目标。')
+      .replace(/The source file no longer matches the recorded track; the hardlink was left in place\./g, '源文件已不符合记录的曲目，保留了硬链接。')
+      .replace(/The source file is missing; the copied target was left in place\./g, '源文件已缺失，保留了复制目标。')
+      .replace(/The source file is missing; the hardlink was left in place\./g, '源文件已缺失，保留了硬链接。')
+      .replace(/The copied target no longer matches its recorded snapshot; it was left in place\./g, '复制目标已不符合记录的文件快照，已保留原位。')
+      .replace(/The hardlink no longer matches the recorded source inode; it was left in place\./g, '硬链接已不再指向记录的源 inode，已保留原位。')
+      .replace(/The selected source file could not be inspected \(([^)]+)\)\./g, '无法检查所选源文件（$1）。')
+      .replace(/The target directory could not be inspected \(([^)]+)\)\./g, '无法检查目标目录（$1）。')
+      .replace(/The target filesystem does not permit hardlinks \(([^)]+)\)\./g, '目标文件系统不允许创建硬链接（$1）。')
+      .replace(/The hardlink probe file could not be removed \(([^)]+)\)\./g, '无法删除硬链接探测文件（$1）。')
+      .replace(/The filesystem does not permit hardlinks \(([^)]+)\)\./g, '文件系统不允许创建硬链接（$1）。')
+      .replace(/The target filesystem cannot publish the verified copy without risking an overwrite \(([^)]+)\)\./g, '目标文件系统无法在避免覆盖风险的情况下安全落位已校验副本（$1）。')
+      .replace(/Transfer failed \(([^)]+)\): ([^;]+)/g, '传输失败（$1）：$2')
+      .replace(/The track (copy|hardlink) failed \(([^)]+)\)\./g, (_match, mode: string, result: string) =>
+        `曲目${mode === 'copy' ? '复制' : '硬链接'}失败（${result}）。`)
+      .replace(/The Sidecar could not be safely removed \(([^)]+)\): (.+?)\.(?=;|$)/g, '无法安全删除伴随文件（$1）：$2。')
+      .replace(/Startup reconciliation could not verify (?:the )?target file \(([^)]+)\); it was preserved for review\./g, '启动对账无法核验目标文件（$1），已保留文件供核查。')
+      .replace(/The Sidecar source is missing; its copied target was left in place: (.+?)\.(?=;|$)/g, '伴随文件源已缺失，保留了复制目标：$1。')
+      .replace(/The source Sidecar no longer matches the recorded file; the copied target was left in place: (.+?)\.(?=;|$)/g, '源伴随文件已不符合记录的文件，保留了复制目标：$1。')
+      .replace(/The copied Sidecar no longer matches its recorded snapshot; it was left in place: (.+?)\.(?=;|$)/g, '复制的伴随文件已不符合记录的文件快照，已保留原位：$1。')
+      .replace(/The Sidecar source is missing; its hardlink was left in place: (.+?)\.(?=;|$)/g, '伴随文件源已缺失，保留了硬链接：$1。')
+      .replace(/The source Sidecar no longer matches the recorded file; the hardlink was left in place: (.+?)\.(?=;|$)/g, '源伴随文件已不符合记录的文件，保留了硬链接：$1。')
+      .replace(/The Sidecar hardlink no longer matches the recorded source inode; it was left in place: (.+?)\.(?=;|$)/g, '伴随文件硬链接已不再指向记录的源 inode，已保留原位：$1。')
+      .replace(/Startup reconciliation found a copied Sidecar target with an incorrect snapshot; the file was preserved for review: (.+?)\.(?=;|$)/g, '启动对账发现复制的伴随文件目标快照不符，已保留文件供核查：$1。')
+      .replace(/Startup reconciliation found a hardlink Sidecar target with an incorrect inode or snapshot; the file was preserved for review: (.+?)\.(?=;|$)/g, '启动对账发现硬链接伴随文件目标的 inode 或快照不符，已保留文件供核查：$1。')
+      .replace(/Startup reconciliation could not verify a Sidecar target; the file was preserved for review: (.+?)\.(?=;|$)/g, '启动对账无法核验伴随文件目标，已保留文件供核查：$1。')
+      .replace(/Unsupported template variable: <([^>]+)>/g, '不支持的模板变量：<$1>')
+      .replace(/Cannot inspect target directory: (.+)/g, '无法检查目标目录：$1')
+      .replace(/Unable to stage (.+) safely during Restore \(([^)]+)\)\./g, '恢复时无法安全暂存 $1（$2）。')
+      .replace(/Unable to stage (.+) safely \(([^)]+)\)\./g, '无法安全暂存 $1（$2）。')
+      .replace(/The track move failed \(([^)]+)\)\./g, '曲目移动失败（$1）。')
+      .replace(/The original Sidecar path is occupied; the file was left in place: (.+?)(?=; |$)/g, '伴随文件原路径已被占用，未移动文件：$1')
+      .replace(/The Sidecar could not be restored: (.+?)(?=; |$)/g, '无法恢复伴随文件：$1')
+      .replace(/Startup reconciliation preserved a staged Sidecar for Restore: (.+?)(?=; |$)/g, '启动对账已保留暂存伴随文件以便恢复：$1')
+      .replace(/Cannot create the target root: (.+)/g, (_match, detail: string) =>
+        `无法创建目标根目录：${localizeAlertMessage(detail, false)}`)
+      .replace(/Target Local Music Folder registration failed: (.+)/g, (_match, detail: string) =>
+        `目标本地音乐目录注册失败：${localizeAlertMessage(detail, false)}`)
+      .replace(/Index refresh after organize failed: (.+)/g, (_match, detail: string) =>
+        `整理后索引刷新失败：${localizeAlertMessage(detail, false)}`)
+      .replace(/Index refresh after Restore failed: (.+)/g, (_match, detail: string) =>
+        `恢复后索引刷新失败：${localizeAlertMessage(detail, false)}`);
+  }
+
   const exact = EXACT_ALERT_TRANSLATIONS[trimmed];
   if (exact) return exact;
 
@@ -1097,10 +1290,76 @@ export function localizeAlertMessage(
       /登录尝试过于频繁，请在\s*(\d+)\s*分钟后重试/g,
       'Too many login attempts; try again in $1 min',
     )
+    .replace(/无法校验目录路径：(.+)/g, 'Cannot validate directory path: $1')
+    .replace(/无法解析目录路径：(.+)/g, 'Cannot resolve directory path: $1')
+    .replace(/目录不存在：(.+)/g, 'Directory not found: $1')
+    .replace(/路径不是文件夹：(.+)/g, 'Path is not a folder: $1')
+    .replace(/无法创建隔离目录：(.+)/g, 'Unable to create quarantine directory: $1')
+    .replace(/隔离目录不可写或路径无效：(.+)/g, 'Quarantine directory is not writable or the path is invalid: $1')
+    .replace(/目录不可访问或已被移除：(.+)/g, 'Local music folder is inaccessible or was removed: $1')
+    .replace(/跳过无法解析的目录\s+(.+)/g, 'Skipped directory that could not be resolved: $1')
+    .replace(/跳过无法校验的目录\s+(.+):\s*(.+)/g, 'Skipped directory that could not be checked: $1 ($2)')
+    .replace(/跳过无法校验的目录\s+(.+)/g, 'Skipped directory that could not be checked: $1')
+    .replace(/跳过无权限目录\s+(.+):\s*(.+)/g, 'Skipped inaccessible directory: $1 ($2)')
+    .replace(/扫描超过单目录上限\s*(\d+)\s*首曲目，已截断；未访问曲目索引已保留。/g, 'Scan exceeded the per-folder limit of $1 tracks and was truncated; unvisited track indexes were preserved.')
     .replace(/加密口令至少需要\s*(\d+)\s*位字符/g, 'Encryption passphrase must be at least $1 characters')
     .replace(/暂不支持更新平台\s*(\S+)/g, 'Updating platform $1 is not supported')
     .replace(/源账号不存在:\s*(.+)/g, 'Source account not found: $1')
     .replace(/目标账号不存在:\s*(.+)/g, 'Target account not found: $1')
+    .replace(/启动对账无法确认临时文件所有权或其他副本，已保留供人工核查：(.+)/g, 'Startup reconciliation could not verify temporary-file ownership or another copy; it was preserved for manual review: $1')
+    .replace(/启动对账无法证明伴随文件目标归属：(.+)/g, 'Startup reconciliation could not prove ownership of the sidecar target: $1')
+    .replace(/启动对账无法确认源挂载仍可用（([^）]+)），已保留索引并标记失败。/g, 'Startup reconciliation could not verify the source mount ($1); the index entry was kept and the item marked failed.')
+    .replace(/启动对账无法清理已验证的临时文件：(.+)/g, 'Startup reconciliation could not remove a verified temporary file: $1')
+    .replace(/启动对账无法验证伴随文件：(.+)/g, 'Startup reconciliation could not verify sidecar: $1')
+    .replace(/启动对账读取文件失败（([^）]+)），已保留供人工核查。/g, 'Startup reconciliation could not read a file ($1); it was preserved for manual review.')
+    .replace(/启动对账后的目标目录索引刷新失败：(.+)/g, (_match, detail: string) =>
+      `Target folder index refresh failed after startup reconciliation: ${localizeAlertMessage(detail, true)}`,
+    )
+    .replace(/伴随文件跨文件系统复制期间发生变化，源文件与目标文件均已保留：(.+?)(?=; |$)/g, 'Sidecar changed during cross-filesystem copy; source and target were preserved: $1')
+    .replace(/伴随文件跨文件系统恢复期间发生变化，隔离文件与恢复目标均已保留：(.+?)(?=; |$)/g, 'Sidecar changed during cross-filesystem restore; quarantined file and restore target were preserved: $1')
+    .replace(/伴随文件目标落位后发生变化，源文件与当前目标均已保留：(.+?)(?=; |$)/g, 'The sidecar target changed after publication; the source and current target were preserved: $1')
+    .replace(/伴随文件恢复目标落位后发生变化，隔离文件与当前目标均已保留：(.+?)(?=; |$)/g, 'The sidecar restore target changed after publication; the quarantined file and current target were preserved: $1')
+    .replace(/文件操作失败（([^）]+)）：.*?(?=; |$)/g, 'File operation failed ($1).')
+    .replace(/文件系统拒绝此操作（([^）]+)）。/g, 'The file system denied the operation ($1).')
+    .replace(/伴随文件迁移失败（([^）]+)）：(.+?)(?=; |$)/g, 'Sidecar move failed ($2; $1).')
+    .replace(/伴随文件在迁移时发生变化，已跳过：(.+?)(?=; |$)/g, 'Skipped the sidecar because it changed during quarantine: $1')
+    .replace(/伴随文件恢复失败（([^）]+)）：(.+?)(?=; |$)/g, 'Sidecar restore failed ($2; $1).')
+    .replace(/伴随文件在恢复时发生变化，已跳过：(.+?)(?=; |$)/g, 'Skipped the sidecar because it changed during restore: $1')
+    .replace(/隔离伴随文件已缺失：(.+?)(?=; |$)/g, 'The quarantined sidecar is missing: $1')
+    .replace(/隔离伴随文件已被替换或修改，未执行彻底清除：(.+?)(?=; |$)/g, 'The quarantined sidecar was replaced or modified; it was not purged: $1')
+    .replace(/伴随文件目标已存在，未覆盖现有文件：(.+?)(?=; |$)/g, 'Sidecar destination already exists; left untouched: $1')
+    .replace(/伴随文件恢复目标已存在，未覆盖：(.+?)(?=; |$)/g, 'Sidecar restore destination already exists; left untouched: $1')
+    .replace(/恢复后索引刷新失败（([^）]+)）：(.+)/g, (_match, folderId: string, detail: string) =>
+      `Index refresh after restore failed for ${folderId}: ${localizeAlertMessage(detail, true)}`,
+    )
+    .replace(/隔离目标已存在，未覆盖现有文件。/g, 'Quarantine destination already exists; the existing file was left untouched.')
+    .replace(/重复文件在隔离落位时发生变化，已跳过隔离。/g, 'Skipped the duplicate because it changed while being placed in quarantine.')
+    .replace(/重复文件(?:为空、缺失、不可读或)?自去重扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because it is empty, missing, unreadable, or changed since the deduplication scan.')
+    .replace(/保留曲目缺失、不可读、为空或自扫描后已变化，已跳过隔离。/g, 'Skipped the duplicate because its keeper is missing, unreadable, empty, or changed since the scan.')
+    .replace(/不能跨文件系统隔离与保留曲目共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares the keeper inode across filesystems.')
+    .replace(/不能跨文件系统隔离与其他路径共享同一 inode 的硬链接。/g, 'Cannot quarantine a hardlink that shares an inode with another path across filesystems.')
+    .replace(/隔离音频文件已被替换或修改，未执行彻底清除。/g, 'The quarantined audio file was replaced or modified; it was not purged.')
+    .replace(/隔离音频及伴随文件均已不存在，无文件可清除。/g, 'No quarantined audio or sidecar files remain to purge.')
+    .replace(/隔离音频文件已缺失；剩余伴随文件仍可恢复或清除。/g, 'The quarantined audio is missing; remaining sidecars can still be restored or purged.')
+    .replace(/文件操作批次正在修改，请稍后重试/g, 'This file operation batch is being modified; try again shortly')
+    .replace(/原始路径已有新文件，未覆盖。/g, 'The original path has a new file; it was left untouched.')
+    .replace(/隔离音频在恢复时发生变化，已保留；可继续恢复伴随文件。/g, 'The quarantined audio changed during restore and was preserved; sidecars can still be restored.')
+    .replace(/隔离音频文件已缺失，未计入彻底清除。/g, 'The quarantined audio is missing and was not counted as purged.')
+    .replace(/重复曲目或保留曲目无法验证（([^）]+)），已跳过隔离。/g, 'Skipped quarantine because the duplicate or keeper identity could not be verified ($1).')
+    .replace(/重复曲目与保留曲目已指向同一物理目录项，已跳过隔离。/g, 'Skipped quarantine because the duplicate and keeper resolve to the same directory entry.')
+    .replace(/(重复曲目|保留曲目)所在目录已消失，已跳过隔离。/g, (_match, role: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} parent directory disappeared.`,
+    )
+    .replace(/(重复曲目|保留曲目)所在目录无法访问（([^）]+)），已跳过隔离。/g, (_match, role: string, code: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} parent directory is inaccessible (${code}).`,
+    )
+    .replace(/(重复曲目|保留曲目)文件已消失，已跳过隔离。/g, (_match, role: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} file disappeared.`,
+    )
+    .replace(/(重复曲目|保留曲目)无法访问（([^）]+)），已跳过隔离。/g, (_match, role: string, code: string) =>
+      `Skipped quarantine because the ${role === '保留曲目' ? 'keeper' : 'duplicate'} file is inaccessible (${code}).`,
+    )
+    .replace(/隔离曲目的保留曲目集合不完整/g, 'The keeper set for the quarantine request is incomplete')
     .replace(/附加源账号不存在:\s*(.+)/g, 'Additional source account not found: $1')
     .replace(/同步规则不存在:\s*(.+)/g, 'Sync rule not found: $1')
     .replace(/账号不存在:\s*(.+)/g, 'Account not found: $1')

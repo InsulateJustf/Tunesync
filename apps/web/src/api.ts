@@ -67,7 +67,18 @@ import type {
   LibraryFiltersDto,
   LibraryListResponseDto,
   LocalBackupFileDto,
+  LocalFolderDedupScanInput,
+  LocalFolderDedupScanResultDto,
+  LocalFolderDedupQuarantineInput,
+  LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizePreviewInput,
+  LocalFolderOrganizePreviewResultDto,
+  LocalFileOperationDetailDto,
+  LocalFileOperationListDto,
+  LocalFileOperationMutationDto,
+  LocalFileOperationPurgeInput,
   LocalMusicFolderDto,
+  LocalMusicFolderSettingsDto,
   LocalMusicFolderTracksResponseDto,
   LocalMusicScanResultDto,
   MatchPlaylistToLocalFolderInput,
@@ -1436,6 +1447,17 @@ export const api = {
 
   // Phase 10: Local Music Folder Direct Scanner & Compliant Interop
   getLocalFolders: () => request<LocalMusicFolderDto[]>('/api/local-folders'),
+  getLocalFolderSettings: () => request<LocalMusicFolderSettingsDto>('/api/local-folders/settings'),
+  updateLocalFolderSettings: (quarantineDir: string) =>
+    request<LocalMusicFolderSettingsDto>('/api/local-folders/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ quarantineDir }),
+    }),
+  reorderLocalFolders: (folderIds: string[]) =>
+    request<LocalMusicFolderDto[]>('/api/local-folders/priority', {
+      method: 'PUT',
+      body: JSON.stringify({ folderIds }),
+    }),
   addLocalFolder: (body: CreateLocalMusicFolderInput) =>
     request<{ folder: LocalMusicFolderDto; scanResult?: LocalMusicScanResultDto }>(
       '/api/local-folders',
@@ -1452,6 +1474,40 @@ export const api = {
     requestAsync<LocalMusicScanResultDto>(`/api/local-folders/${encodeURIComponent(id)}/scan`, {
       method: 'POST',
     }),
+  scanLocalFolderDedup: (body: LocalFolderDedupScanInput) =>
+    requestAsync<LocalFolderDedupScanResultDto>('/api/local-folders/dedup/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  quarantineLocalFolderDuplicates: (body: LocalFolderDedupQuarantineInput) =>
+    requestAsync<LocalFileOperationMutationDto>('/api/local-folders/dedup/quarantine', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  previewLocalFolderOrganize: (body: LocalFolderOrganizePreviewInput) =>
+    requestAsync<LocalFolderOrganizePreviewResultDto>('/api/local-folders/organize/preview', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  executeLocalFolderOrganize: (body: LocalFolderOrganizeExecuteInput) =>
+    requestAsync<LocalFileOperationMutationDto>('/api/local-folders/organize/execute', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getLocalFolderOperations: (limit = 50) =>
+    request<LocalFileOperationListDto>(`/api/local-folders/operations?limit=${limit}`),
+  getLocalFolderOperation: (batchId: string) =>
+    request<LocalFileOperationDetailDto>(`/api/local-folders/operations/${encodeURIComponent(batchId)}`),
+  restoreLocalFolderOperation: (batchId: string, itemIds?: string[]) =>
+    requestAsync<LocalFileOperationMutationDto>(
+      `/api/local-folders/operations/${encodeURIComponent(batchId)}/restore`,
+      { method: 'POST', body: JSON.stringify(itemIds ? { itemIds } : {}) },
+    ),
+  purgeLocalFolderOperation: (batchId: string, body: LocalFileOperationPurgeInput) =>
+    requestAsync<LocalFileOperationMutationDto>(
+      `/api/local-folders/operations/${encodeURIComponent(batchId)}/purge`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   getLocalFolderTracks: (
     id: string,
     params?: { q?: string; losslessOnly?: boolean; page?: number; pageSize?: number },

@@ -13,6 +13,9 @@ import { AutoBackupService } from './core/auto-backup.js';
 import { DailyDiscoveryService } from './core/daily-discovery.js';
 import { DeadTrackMonitorService } from './core/dead-track-monitor.js';
 import { LocalMusicFolderService } from './core/local-folder.js';
+import { LocalFolderDedupService } from './core/local-folder-dedup.js';
+import { LocalFileOpsService, type LocalFileSystemAdapter } from './core/local-file-ops.js';
+import { LocalFolderOrganizeService } from './core/local-folder-organize.js';
 import { MCP_TOOL_COUNT } from './core/mcp-server.js';
 import { McpSettingsManager } from './core/mcp-settings.js';
 import { PlaylistPolishService } from './core/playlist-polish.js';
@@ -67,6 +70,7 @@ export interface ServerOptions {
   envMcpToken?: string;
   envMcpEnabled?: boolean;
   envMcpReadOnly?: boolean;
+  fileSystem?: Partial<LocalFileSystemAdapter>;
 }
 
 export interface ServerBundle {
@@ -82,6 +86,9 @@ export interface ServerBundle {
   playlistTransferService: PlaylistTransferService;
   smartPlaylistService: SmartPlaylistService;
   localFolderService: LocalMusicFolderService;
+  localFolderDedupService: LocalFolderDedupService;
+  localFolderOrganizeService: LocalFolderOrganizeService;
+  localFileOpsService: LocalFileOpsService;
   dailyDiscoveryService: DailyDiscoveryService;
   aiCuratorService: AiCuratorService;
   releaseRadarService: ReleaseRadarService;
@@ -113,6 +120,10 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   );
   const playlistTransferService = new PlaylistTransferService(ctx, adapters, syncService);
   const localFolderService = new LocalMusicFolderService(ctx, adapters, syncService);
+  const localFolderDedupService = new LocalFolderDedupService(ctx, localFolderService);
+  const localFileOpsService = new LocalFileOpsService(ctx, localFolderService, options.fileSystem);
+  const localFolderOrganizeService = new LocalFolderOrganizeService(localFolderService, localFileOpsService);
+  await localFileOpsService.reconcileInterruptedBatches();
   const smartPlaylistService = new SmartPlaylistService(
     ctx,
     adapters,
@@ -210,7 +221,13 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
         pathname.startsWith('/api/settings/musicbrainz/') ||
         pathname === '/api/settings/scrobble' ||
         pathname.startsWith('/api/settings/scrobble/') ||
-        (pathname.startsWith('/api/settings') && req.method !== 'GET');
+        (pathname.startsWith('/api/settings') && req.method !== 'GET') ||
+        (pathname === '/api/local-folders/settings' && req.method === 'PUT') ||
+        (pathname === '/api/local-folders/priority' && req.method === 'PUT') ||
+        (pathname === '/api/local-folders/dedup/quarantine' && req.method === 'POST') ||
+        (pathname === '/api/local-folders/organize/execute' && req.method === 'POST') ||
+        (pathname.startsWith('/api/local-folders/operations/') && req.method === 'POST' &&
+          (pathname.endsWith('/restore') || pathname.endsWith('/purge')));
       if (isAdminOnly) {
         void reply.code(403).send({
           error: '仅管理员可执行此操作',
@@ -240,7 +257,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   registerDeadTrackRoutes(app, deadTrackMonitor, scheduler);
   registerPlaylistPolishRoutes(app, playlistPolishService);
   registerLibraryRoutes(app, ctx, adapters, syncService);
-  registerLocalFolderRoutes(app, localFolderService);
+  registerLocalFolderRoutes(app, localFolderService, localFolderDedupService, localFileOpsService, localFolderOrganizeService);
   registerVideoLibraryRoutes(
     app,
     ctx,
@@ -295,6 +312,9 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
     playlistTransferService,
     smartPlaylistService,
     localFolderService,
+    localFolderDedupService,
+    localFolderOrganizeService,
+    localFileOpsService,
     dailyDiscoveryService,
     aiCuratorService,
     releaseRadarService,

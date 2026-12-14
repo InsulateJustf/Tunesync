@@ -1318,10 +1318,15 @@ export interface ScrobbleSyncPlaylistResultDto {
 // Phase 10: Local Music Folder Direct Scanner & Compliant Interop
 // =============================================================================
 
+export interface LocalMusicFolderSettingsDto {
+  quarantineDir: string | null;
+}
+
 export interface LocalMusicFolderDto {
   id: string;
   name: string;
   folderPath: string;
+  priorityOrder: number;
   trackCount: number;
   losslessCount: number;
   totalSizeBytes: number;
@@ -1341,6 +1346,11 @@ export interface LocalMusicTrackDto {
   fileSizeBytes: number;
   title: string;
   artists: string[];
+  albumArtist: string | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  hasEmbeddedTags: boolean;
+  contentSha256: string | null;
   album: string | null;
   year: string | null;
   durationMs: number | null;
@@ -1366,6 +1376,8 @@ export interface LocalMusicScanResultDto {
   skippedUnchanged: number;
   removedMissing: number;
   durationMs: number;
+  truncated: boolean;
+  maxScanFiles: number;
   warnings: string[];
 }
 
@@ -1382,6 +1394,150 @@ export interface LocalFolderMatchItemDto {
     discogs: string;
   };
 }
+
+export type LocalFolderDedupKeepStrategy = 'QUALITY_FIRST' | 'FOLDER_PRIORITY';
+export type LocalFolderDedupScope = 'CROSS_FOLDER' | 'INTRA_FOLDER';
+export type LocalFolderDedupVersionBucket = 'MAIN' | 'LIVE' | 'REMIX' | 'INSTRUMENTAL' | 'ACOUSTIC';
+
+export interface LocalFolderDedupTrackDto {
+  track: LocalMusicTrackDto;
+  inodeKey: string | null;
+  entryKey: string;
+  linkCount: number;
+  isHardlink: boolean;
+  defaultSelectedForQuarantine: boolean;
+}
+
+export interface LocalFolderDedupGroupDto {
+  id: string;
+  scope: LocalFolderDedupScope;
+  versionBucket: LocalFolderDedupVersionBucket | null;
+  tracks: LocalFolderDedupTrackDto[];
+  keeperTrackId: string;
+  keeperTrack: LocalMusicTrackDto;
+  exactReclaimableBytes: number;
+}
+
+export interface LocalFolderDedupFolderScanDto {
+  folderId: string;
+  folderName: string;
+  truncated: boolean;
+  maxScanFiles: number | null;
+}
+
+export interface LocalFolderDedupScanResultDto {
+  keepStrategy: LocalFolderDedupKeepStrategy;
+  folders: LocalFolderDedupFolderScanDto[];
+  truncated: boolean;
+  warnings: string[];
+  exactGroups: LocalFolderDedupGroupDto[];
+  fuzzyGroups: LocalFolderDedupGroupDto[];
+  exactReclaimableBytes: number;
+}
+
+export type LocalFileOperationBatchKind = 'DEDUP_QUARANTINE' | 'ORGANIZE_RENAME';
+export type LocalFileOperationTransferMode = 'MOVE' | 'COPY' | 'HARDLINK';
+export type LocalFileOperationBatchStatus = 'RUNNING' | 'COMPLETED' | 'PARTIAL' | 'INTERRUPTED' | 'FAILED';
+export type LocalFileOperationItemStatus = 'PENDING' | 'MOVED' | 'SKIPPED' | 'FAILED' | 'RESTORED' | 'PURGED';
+
+export interface LocalFileOperationBatchDto {
+  id: string;
+  kind: LocalFileOperationBatchKind;
+  transferMode: LocalFileOperationTransferMode;
+  status: LocalFileOperationBatchStatus;
+  targetRootPath: string | null;
+  options: {
+    includeSidecars?: boolean;
+    cleanupEmptyDirs?: boolean;
+    locationMode?: LocalFolderOrganizeLocationMode;
+    template?: string;
+    registerTargetFolderIfMissing?: boolean;
+  };
+  warnings: string[];
+  totalItems: number;
+  movedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  restoredCount: number;
+  purgedCount: number;
+  createdAt: number;
+  finishedAt: number | null;
+}
+
+export type LocalFileOperationSidecarStatus = 'PENDING' | 'MOVED' | 'FAILED' | 'RESTORED' | 'PURGED' | 'SKIPPED';
+
+export interface LocalFileOperationSidecarDto {
+  sourcePath: string;
+  targetPath: string;
+  status: LocalFileOperationSidecarStatus;
+}
+
+export interface LocalFileOperationItemDto {
+  id: string;
+  batchId: string;
+  folderId: string | null;
+  folderName: string;
+  sourcePath: string;
+  targetPath: string;
+  keeperPath: string | null;
+  fileSizeBytes: number;
+  modifiedAtMs: number;
+  contentSha256: string | null;
+  inodeKey: string | null;
+  sidecars: LocalFileOperationSidecarDto[];
+  status: LocalFileOperationItemStatus;
+  restoreAvailable: boolean;
+  errorMessage: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface LocalFileOperationListDto {
+  batches: LocalFileOperationBatchDto[];
+}
+
+export interface LocalFileOperationDetailDto {
+  batch: LocalFileOperationBatchDto;
+  items: LocalFileOperationItemDto[];
+}
+
+export interface LocalFileOperationMutationDto {
+  batch: LocalFileOperationBatchDto;
+  items: LocalFileOperationItemDto[];
+}
+
+export type LocalFolderOrganizeLocationMode = 'IN_PLACE' | 'CONSOLIDATE';
+export type LocalFolderOrganizeConflictPolicy = 'SKIP' | 'APPEND_SUFFIX';
+export type LocalFolderOrganizePreviewStatus =
+  | 'READY'
+  | 'CONFLICT'
+  | 'SKIPPED_MISSING_TAGS'
+  | 'UNCHANGED'
+  | 'UNSUPPORTED_HARDLINK';
+
+export interface LocalFolderOrganizePreviewItemDto {
+  trackId: string;
+  folderId: string;
+  folderName: string;
+  sourcePath: string;
+  targetPath: string;
+  status: LocalFolderOrganizePreviewStatus;
+  expectedFileSizeBytes: number;
+  expectedModifiedAtMs: number;
+  reason: string | null;
+}
+
+export interface LocalFolderOrganizePreviewResultDto {
+  locationMode: LocalFolderOrganizeLocationMode;
+  transferMode: LocalFileOperationTransferMode;
+  template: string;
+  targetRootPath: string | null;
+  targetFolderRegistered: boolean;
+  items: LocalFolderOrganizePreviewItemDto[];
+  warnings: string[];
+}
+
+
 
 export interface MatchPlaylistToLocalFolderResultDto {
   folderId: string;

@@ -76,7 +76,10 @@ import {
   VideoMatchOptionsPanel,
 } from '../components/VideoMatchOptionsPanel';
 import { VideoEmbedPlayer, type VideoEmbedTarget } from '../components/VideoEmbedPlayer';
-import { LocalMusicFolderPanel } from '../components/LocalMusicFolderPanel';
+import {
+  LocalMusicFolderPanel,
+  parseLocalMusicFolderView,
+} from '../components/LocalMusicFolderPanel';
 import {
   AlertBanner,
   Button,
@@ -263,9 +266,37 @@ function getActiveCandidate(
   return item.selectedCandidate ?? null;
 }
 
+function tabFromLocation(): MainTab {
+  const params = new URLSearchParams(window.location.search);
+  if (parseLocalMusicFolderView(params.get('localView')) !== null) {
+    return 'local_folders';
+  }
+  const tab = params.get('transferTab');
+  return tab === 'export' || tab === 'local_folders' ? tab : 'import';
+}
+
+function writeTransferTab(tab: MainTab): void {
+  const url = new URL(window.location.href);
+  url.searchParams.set('transferTab', tab);
+  url.searchParams.delete('localView');
+  window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
 export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPageProps) {
   const { t, isEn } = useI18n();
-  const [activeTab, setActiveTab] = useState<MainTab>('import');
+  const [activeTab, setActiveTab] = useState<MainTab>(tabFromLocation);
+  const currentPagePath = useRef(window.location.pathname);
+  const pageIsMounted = useRef(false);
+
+  useEffect(() => {
+    pageIsMounted.current = true;
+    const onPopState = () => setActiveTab(tabFromLocation());
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      pageIsMounted.current = false;
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, []);
 
   // ==================== Import Tab State ====================
   const [importMode, setImportMode] = useState<ImportSourceMode>('file');
@@ -719,6 +750,10 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
   };
 
   const handleImportLocalFolderTracks = (folderName: string, tracks: ParsedTransferTrack[]) => {
+    if (
+      !pageIsMounted.current ||
+      window.location.pathname !== currentPagePath.current
+    ) return;
     applyParseResult({
       sourceType: 'file',
       detectedFormat: 'local_folder',
@@ -727,6 +762,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
       tracks,
       warnings: [],
     });
+    writeTransferTab('import');
     setActiveTab('import');
     onNotify(
       t('transfer.parsedTracks', {
@@ -909,6 +945,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
     });
     setExportSourceMode('parsed');
     setExportPreview(null);
+    writeTransferTab('export');
     setActiveTab('export');
   };
 
@@ -1247,7 +1284,10 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             type="button"
             role="tab"
             aria-selected={activeTab === 'import'}
-            onClick={() => setActiveTab('import')}
+            onClick={() => {
+              writeTransferTab('import');
+              setActiveTab('import');
+            }}
             className={cn(
               'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',
               activeTab === 'import'
@@ -1277,6 +1317,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             aria-selected={activeTab === 'export'}
             onClick={() => {
               stopPreviewAudio();
+              writeTransferTab('export');
               setActiveTab('export');
             }}
             className={cn(
@@ -1303,7 +1344,10 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
             aria-selected={activeTab === 'local_folders'}
             onClick={() => {
               stopPreviewAudio();
-              setActiveTab('local_folders');
+              if (activeTab !== 'local_folders') {
+                writeTransferTab('local_folders');
+                setActiveTab('local_folders');
+              }
             }}
             className={cn(
               'flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40',

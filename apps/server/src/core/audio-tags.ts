@@ -7,6 +7,10 @@ export interface ParsedAudioTags {
   lossless: boolean;
   title: string;
   artists: string[];
+  albumArtist: string | null;
+  trackNumber: number | null;
+  discNumber: number | null;
+  hasEmbeddedTags: boolean;
   album: string | null;
   year: string | null;
   durationMs: number | null;
@@ -35,6 +39,8 @@ export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
 const LOSSLESS_EXTENSIONS = new Set(['.flac', '.alac', '.wav', '.aiff', '.aif', '.wv', '.ape', '.dsf']);
 
 const HEADER_READ_BYTES = 512 * 1024;
+
+export const TAG_SCHEMA_VERSION = 1;
 
 function cleanTagString(raw: string | undefined | null): string {
   if (!raw) return '';
@@ -104,8 +110,21 @@ interface RawMetaAccumulator {
   sampleRateHz?: number;
   bitDepth?: number;
   bitrateKbps?: number;
+  trackNumber?: number;
+  discNumber?: number;
   codecLossless?: boolean;
   codecFormat?: string;
+}
+
+function parsePositionNumber(raw: string): number | undefined {
+  const match = raw.trim().match(/^(\d{1,3})(?:\s*\/\s*(\d{1,3}))?$/);
+  if (!match) return undefined;
+  const position = Number(match[1]);
+  const total = match[2] === undefined ? undefined : Number(match[2]);
+  if (position < 1 || position > 999 || (total !== undefined && (total < position || total > 999))) {
+    return undefined;
+  }
+  return position;
 }
 
 function parseVorbisCommentBlock(buf: Buffer, acc: RawMetaAccumulator): void {
@@ -132,6 +151,8 @@ function parseVorbisCommentBlock(buf: Buffer, acc: RawMetaAccumulator): void {
     if (key === 'TITLE' && !acc.title) acc.title = val;
     else if (key === 'ARTIST') acc.artists.push(...splitArtistNames(val));
     else if (key === 'ALBUMARTIST' || key === 'ALBUM ARTIST') acc.albumArtist ??= val;
+    else if (key === 'TRACKNUMBER' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
+    else if (key === 'DISCNUMBER' && acc.discNumber === undefined) acc.discNumber = parsePositionNumber(val);
     else if (key === 'ALBUM' && !acc.album) acc.album = val;
     else if ((key === 'DATE' || key === 'YEAR' || key === 'ORIGINALDATE') && !acc.year) {
       acc.year = extractYear(val) ?? undefined;
@@ -220,6 +241,8 @@ function parseId3v2(buf: Buffer, acc: RawMetaAccumulator): void {
       if (frameId === 'TT2' && !acc.title) acc.title = val;
       else if (frameId === 'TP1') acc.artists.push(...splitArtistNames(val));
       else if (frameId === 'TP2') acc.albumArtist ??= val;
+      else if (frameId === 'TRK' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
+      else if (frameId === 'TPA' && acc.discNumber === undefined) acc.discNumber = parsePositionNumber(val);
       else if (frameId === 'TAL' && !acc.album) acc.album = val;
       else if (frameId === 'TYE' && !acc.year) acc.year = extractYear(val) ?? undefined;
     } else {
@@ -238,6 +261,8 @@ function parseId3v2(buf: Buffer, acc: RawMetaAccumulator): void {
         if (frameId === 'TIT2' && !acc.title) acc.title = val;
         else if (frameId === 'TPE1') acc.artists.push(...splitArtistNames(val));
         else if (frameId === 'TPE2') acc.albumArtist ??= val;
+        else if (frameId === 'TRCK' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
+        else if (frameId === 'TPOS' && acc.discNumber === undefined) acc.discNumber = parsePositionNumber(val);
         else if (frameId === 'TALB' && !acc.album) acc.album = val;
         else if ((frameId === 'TDRC' || frameId === 'TYER' || frameId === 'TDOR') && !acc.year) {
           acc.year = extractYear(val) ?? undefined;
@@ -318,6 +343,21 @@ function parseMp4Atoms(
       } else if (codec === 'mp4a') {
         acc.codecFormat ??= 'AAC/M4A';
         acc.codecLossless ??= false;
+      }
+    } else if (type === 'trkn' || type === 'disk') {
+      let childOffset = payloadStart;
+      while (childOffset + 8 <= payloadEnd) {
+        const childSize = buf.readUInt32BE(childOffset);
+        const childType = buf.subarray(childOffset + 4, childOffset + 8).toString('latin1');
+        if (childSize < 8 || childOffset + childSize > payloadEnd) break;
+        if (childType === 'data' && childSize >= 22) {
+          const number = buf.readUInt16BE(childOffset + 18);
+          const total = buf.readUInt16BE(childOffset + 20);
+          const parsed = parsePositionNumber(total > 0 ? `${number}/${total}` : String(number));
+          if (type === 'trkn' && acc.trackNumber === undefined) acc.trackNumber = parsed;
+          if (type === 'disk' && acc.discNumber === undefined) acc.discNumber = parsed;
+        }
+        childOffset += childSize;
       }
     } else if (
       type === '\u00a9nam' ||
@@ -545,6 +585,10 @@ export function readAudioFileTags(absolutePath: string, relativePath: string): P
     lossless,
     title: acc.title || fallback.title,
     artists: dedupArtists.length > 0 ? dedupArtists : ['Unknown Artist'],
+    albumArtist: acc.albumArtist ?? null,
+    trackNumber: acc.trackNumber ?? null,
+    discNumber: acc.discNumber ?? null,
+    hasEmbeddedTags: Boolean(acc.title || acc.artists.some((artist) => artist.trim()) || acc.albumArtist),
     album: acc.album ?? fallback.album,
     year: acc.year ?? null,
     durationMs: acc.durationMs ?? null,
