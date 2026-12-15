@@ -5,6 +5,7 @@ on:
     branches: [main, localmusic]
     tags:
       - 'v*'
+      - 'localmusic-v*'
   workflow_dispatch:
 
 concurrency:
@@ -57,14 +58,20 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Determine target registries
-        id: registries
+      - name: Determine target registries and tags
+        id: target
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
           REPO_NAME: ${{ github.event.repository.name }}
         run: |
+          UPSTREAM_VERSION="$(jq -r '.version' package.json)"
+          if [ -z "${UPSTREAM_VERSION}" ] || [ "${UPSTREAM_VERSION}" = "null" ]; then
+            echo "::error::Failed to read version from package.json"
+            exit 1
+          fi
+
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
             DOCKERHUB_TARGET="$(printf '%s' "${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/${REPO_NAME}}" | tr '[:upper:]' '[:lower:]')"
             echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
@@ -80,6 +87,59 @@ jobs:
             echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set; skipping Docker Hub push."
           fi
 
+          case "${GITHUB_REF}" in
+            refs/tags/localmusic-v*)
+              LOCALMUSIC_VERSION="${GITHUB_REF#refs/tags/localmusic-v}"
+              if [ -z "${LOCALMUSIC_VERSION}" ]; then
+                echo "::error::Tag ${GITHUB_REF} is missing a localmusic version suffix after localmusic-v"
+                exit 1
+              fi
+              TAG_RULES="$(printf '%s\n' \
+                "type=raw,value=${UPSTREAM_VERSION}-localmusic.${LOCALMUSIC_VERSION}" \
+                "type=raw,value=${UPSTREAM_VERSION}-localmusic" \
+                "type=raw,value=localmusic" \
+                "type=sha,prefix=${UPSTREAM_VERSION}-localmusic-sha-")"
+              ;;
+            refs/tags/v*-localmusic.*)
+              TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+              TAG_RULES="$(printf '%s\n' \
+                "type=raw,value=${TAG_VERSION}" \
+                "type=raw,value=${UPSTREAM_VERSION}-localmusic" \
+                "type=raw,value=localmusic" \
+                "type=sha,prefix=${UPSTREAM_VERSION}-localmusic-sha-")"
+              ;;
+            refs/heads/localmusic)
+              TAG_RULES="$(printf '%s\n' \
+                "type=raw,value=${UPSTREAM_VERSION}-localmusic" \
+                "type=raw,value=localmusic" \
+                "type=sha,prefix=${UPSTREAM_VERSION}-localmusic-sha-")"
+              ;;
+            refs/tags/v*)
+              TAG_RULES="$(printf '%s\n' \
+                "type=semver,pattern={{version}}" \
+                "type=semver,pattern={{major}}.{{minor}}" \
+                "type=sha,prefix=sha-" \
+                "type=raw,value=latest")"
+              ;;
+            refs/heads/main)
+              TAG_RULES="$(printf '%s\n' \
+                "type=ref,event=branch" \
+                "type=sha,prefix=sha-" \
+                "type=raw,value=latest")"
+              ;;
+            *)
+              TAG_RULES="$(printf '%s\n' \
+                "type=ref,event=branch" \
+                "type=sha,prefix=sha-")"
+              ;;
+          esac
+
+          {
+            echo "tags<<EOF"
+            printf '%s\n' "${TAG_RULES}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -88,7 +148,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Docker Hub
-        if: steps.registries.outputs.dockerhub_enabled == 'true'
+        if: steps.target.outputs.dockerhub_enabled == 'true'
         uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME }}
@@ -98,13 +158,8 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ steps.registries.outputs.images }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=ref,event=branch
-            type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' }}
+          images: ${{ steps.target.outputs.images }}
+          tags: ${{ steps.target.outputs.tags }}
 
       - name: Build and push multi-arch Docker image (amd64 + arm64)
         uses: docker/build-push-action@v7
