@@ -1,8 +1,8 @@
-name: Docker Publish (GHCR)
+name: Docker Publish (GHCR & Docker Hub)
 
 on:
   push:
-    branches: [main]
+    branches: [main, localmusic]
     tags:
       - 'v*'
   workflow_dispatch:
@@ -57,6 +57,29 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Determine target registries
+        id: registries
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            DOCKERHUB_TARGET="$(printf '%s' "${DOCKERHUB_IMAGE:-${DOCKERHUB_USERNAME}/${REPO_NAME}}" | tr '[:upper:]' '[:lower:]')"
+            echo "dockerhub_enabled=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "images<<EOF"
+              echo "${REGISTRY}/${IMAGE_NAME}"
+              echo "${DOCKERHUB_TARGET}"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "dockerhub_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "images=${REGISTRY}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+            echo "::notice::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is not set; skipping Docker Hub push."
+          fi
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -64,11 +87,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Log in to Docker Hub
+        if: steps.registries.outputs.dockerhub_enabled == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME || vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ steps.registries.outputs.images }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
