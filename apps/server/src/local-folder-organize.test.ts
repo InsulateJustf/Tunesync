@@ -64,6 +64,13 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
+function replaceFileAtomically(filePath: string, content: Buffer | string, mtime?: Date): void {
+  const tempPath = `${filePath}.replace.${process.pid}.${Math.random().toString(16).slice(2)}`;
+  fs.writeFileSync(tempPath, content);
+  if (mtime) fs.utimesSync(tempPath, mtime, mtime);
+  fs.renameSync(tempPath, filePath);
+}
+
 afterEach(async () => {
   while (bundles.length) await bundles.pop()!.app.close();
   while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -941,8 +948,7 @@ describe('local folder organize HTTP API', () => {
       lstatBigintSync: (filePath) => {
         const identity = fs.lstatSync(filePath, { bigint: true });
         if (restoreStarted && path.resolve(String(filePath)) === targetPath && ++targetIdentityReads === 2) {
-          fs.unlinkSync(targetPath);
-          fs.writeFileSync(targetPath, replacementBytes);
+          replaceFileAtomically(targetPath, replacementBytes);
         }
         return identity;
       },
@@ -1506,13 +1512,9 @@ describe('local folder organize HTTP API', () => {
         if (restoreStarted && path.resolve(String(directory)) === sourceDir) {
           destinationWalks += 1;
           if (destinationWalks === 3) {
-            fs.unlinkSync(targetAudio);
-            fs.writeFileSync(targetAudio, replacementAudio);
-            fs.utimesSync(targetAudio, stableTime, stableTime);
+            replaceFileAtomically(targetAudio, replacementAudio, stableTime);
           } else if (destinationWalks === 4) {
-            fs.unlinkSync(targetSidecar);
-            fs.writeFileSync(targetSidecar, replacementSidecar);
-            fs.utimesSync(targetSidecar, stableTime, stableTime);
+            replaceFileAtomically(targetSidecar, replacementSidecar, stableTime);
           }
         }
         return fs.readdirSync(directory);

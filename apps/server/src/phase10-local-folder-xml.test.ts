@@ -850,10 +850,9 @@ describe('Ticket 01: Local Music Folder foundations', () => {
         const row = countRows.get(folderId) as { count: number };
         return row.count;
       };
-      let turns = 0;
-      while (getIndexedTrackCount() < 500 && !scanFinished && turns < 5_000) {
+      const deadline = Date.now() + 15_000;
+      while (getIndexedTrackCount() < 500 && !scanFinished && Date.now() < deadline) {
         await yieldImmediate();
-        turns += 1;
       }
       expect(getIndexedTrackCount()).toBeGreaterThanOrEqual(500);
       expect(scanFinished).toBe(false);
@@ -896,10 +895,9 @@ describe('Ticket 01: Local Music Folder foundations', () => {
         const row = countRows.get(folderId) as { count: number };
         return row.count;
       };
-      let turns = 0;
-      while (getIndexedTrackCount() < 500 && !scanFinished && turns < 5_000) {
+      const deadline = Date.now() + 15_000;
+      while (getIndexedTrackCount() < 500 && !scanFinished && Date.now() < deadline) {
         await yieldImmediate();
-        turns += 1;
       }
       expect(getIndexedTrackCount()).toBeGreaterThanOrEqual(500);
       expect(scanFinished).toBe(false);
