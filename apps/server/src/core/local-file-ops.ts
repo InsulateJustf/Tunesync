@@ -3310,13 +3310,18 @@ export class LocalFileOpsService {
       const expectedIdentity = pair.sourceIdentity ?? (stageOwnership
         ? `${stageOwnership.device}:${stageOwnership.inode}`
         : ownedStage?.identity ?? (pair.sidecar ? sidecar?.targetIdentity : currentRow.targetInodeKey));
+      const expectedSize = pair.sidecar ? sidecar?.fileSizeBytes : currentRow.fileSizeBytes;
       let sourceStat: Stat | null;
       let sourceIdentity: BigIntStats;
       try {
         sourceStat = this.readableFile(pair.sourcePath);
         if (!sourceStat) return;
         sourceIdentity = this.fs.lstatBigintSync(pair.sourcePath);
-        if (!expectedIdentity || !hasIdentity(expectedIdentity, sourceIdentity)) {
+        if (
+          !expectedIdentity ||
+          !hasIdentity(expectedIdentity, sourceIdentity) ||
+          (typeof expectedSize === 'number' && sourceStat.size !== expectedSize)
+        ) {
           this.persistBatchWarning(batch.id, warnings, `Unable to stage ${path.basename(pair.sourcePath)} safely during Restore (CHANGED).`);
           return;
         }
@@ -3358,7 +3363,9 @@ export class LocalFileOpsService {
       if (!sourceStat?.isFile()) return 'CHANGED';
       const expectedIdentity = pair.sourceIdentity ?? recordedStage?.identity ??
         (pair.sidecar ? pair.sidecar.targetIdentity : currentRow.targetInodeKey);
+      const expectedSize = pair.sidecar ? pair.sidecar.fileSizeBytes : currentRow.fileSizeBytes;
       if (!expectedIdentity) return 'CHANGED';
+      if (typeof expectedSize === 'number' && sourceStat.size !== expectedSize) return 'CHANGED';
       try {
         if (!hasIdentity(expectedIdentity, this.fs.lstatBigintSync(sourcePath))) return 'CHANGED';
       } catch {
