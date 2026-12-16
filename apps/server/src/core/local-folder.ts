@@ -3,22 +3,24 @@ import fs, { type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import type {
-  CanonicalTrack,
-  CreateLocalMusicFolderInput,
-  LocalFolderDirectoryEntriesDto,
-  LocalFolderDirectoryEntriesQuery,
-  LocalFolderDirectoryEntryDto,
-  LocalFolderMatchItemDto,
-  LocalMusicFolderDto,
-  LocalMusicFolderSettingsDto,
-  LocalMusicFolderTracksQuery,
-  LocalMusicFolderTracksResponseDto,
-  LocalMusicScanResultDto,
-  LocalMusicTrackDto,
-  MatchPlaylistToLocalFolderInput,
-  MatchPlaylistToLocalFolderResultDto,
-  ParsedTransferTrack,
+import {
+  LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE,
+  LocalFolderDirectoryPathSchema,
+  type CanonicalTrack,
+  type CreateLocalMusicFolderInput,
+  type LocalFolderDirectoryEntriesDto,
+  type LocalFolderDirectoryEntriesQuery,
+  type LocalFolderDirectoryEntryDto,
+  type LocalFolderMatchItemDto,
+  type LocalMusicFolderDto,
+  type LocalMusicFolderSettingsDto,
+  type LocalMusicFolderTracksQuery,
+  type LocalMusicFolderTracksResponseDto,
+  type LocalMusicScanResultDto,
+  type LocalMusicTrackDto,
+  type MatchPlaylistToLocalFolderInput,
+  type MatchPlaylistToLocalFolderResultDto,
+  type ParsedTransferTrack,
 } from '@tunesync/shared';
 import {
   appSettings,
@@ -33,7 +35,6 @@ import { readAudioFileTags, SUPPORTED_AUDIO_EXTENSIONS, TAG_SCHEMA_VERSION } fro
 import { classifyTrackByRules } from './classifier/rules.js';
 import { artistSimilarity, titleSimilarity } from './matcher.js';
 import type { SyncService } from './sync-engine.js';
-import { LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE } from '@tunesync/shared';
 
 export class LocalFolderError extends Error {
   constructor(
@@ -59,10 +60,10 @@ const SKIP_DIR_NAMES = new Set([
 
 const DEFAULT_MAX_SCAN_FILES = 25_000;
 const QUARANTINE_SETTINGS_KEY = 'local_folder_quarantine_dir';
-const LOCAL_FOLDER_PATH_INVALID = 'Local folder path is invalid';
+export const LOCAL_FOLDER_PATH_INVALID = 'Local folder path is invalid';
 const LOCAL_FOLDER_ENTRY_FORBIDDEN = 'Local folder entry is not accessible';
 const LOCAL_FOLDER_DIRECTORY_NOT_FOUND = 'Local folder directory was not found';
-const LOCAL_FOLDER_DIRECTORY_READ_FAILED = 'Could not read local directory';
+export const LOCAL_FOLDER_DIRECTORY_READ_FAILED = 'Could not read local directory';
 
 function resolvePathWithMissingDescendants(candidate: string): string {
   let existingPath = path.resolve(candidate);
@@ -206,22 +207,26 @@ function mapBrowsableFilesystemError(error: unknown): LocalFolderError {
 }
 
 function isValidBrowsableRelativePath(relativePath: string): boolean {
-  if (relativePath.length > 4000 || relativePath.includes(String.fromCharCode(0))) return false;
   if (relativePath === '') return true;
   if (path.isAbsolute(relativePath)) return false;
   if (process.platform === 'win32' && (relativePath.includes('\\') || relativePath.includes(':'))) return false;
   return relativePath.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
 }
 
+type LinuxMountEntry = { device: string; root: string; mountPoint: string };
+type LinuxMountLocation = { device: string; physicalPath: string };
 function decodeMountInfoPath(value: string): string {
   return value.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
     String.fromCharCode(Number.parseInt(octal, 8)),
   );
 }
 
-async function linuxMountLocations(targets: string[]): Promise<Array<{ device: string; physicalPath: string } | null>> {
+async function linuxMountLocations(targets: string[]): Promise<{
+  mounts: LinuxMountEntry[];
+  locations: LinuxMountLocation[];
+}> {
   const contents = await fs.promises.readFile('/proc/self/mountinfo', 'utf8');
-  const mounts = contents.split('\n').flatMap((line) => {
+  const mounts: LinuxMountEntry[] = contents.split('\n').flatMap((line) => {
     const fields = line.split(' ');
     if (fields.length < 6) return [];
     return [{
@@ -230,21 +235,22 @@ async function linuxMountLocations(targets: string[]): Promise<Array<{ device: s
       mountPoint: decodeMountInfoPath(fields[4]!),
     }];
   });
-  return targets.map((target) => {
-    let selected: (typeof mounts)[number] | undefined;
+  const locations = targets.map((target) => {
+    let selected: LinuxMountEntry | undefined;
     for (const mount of mounts) {
       if (
         isWithinPath(mount.mountPoint, target) &&
         (!selected || mount.mountPoint.length > selected.mountPoint.length)
       ) selected = mount;
     }
-    if (!selected) return null;
+    if (!selected) throw new Error('Could not resolve Linux mount location');
     const suffix = path.relative(selected.mountPoint, target);
     return {
       device: selected.device,
       physicalPath: path.resolve('/', selected.root, suffix),
     };
   });
+  return { mounts, locations };
 }
 
 async function isWithinQuarantineDirectory(quarantinePath: string, candidatePath: string): Promise<boolean> {
@@ -256,14 +262,20 @@ async function isWithinQuarantineDirectory(quarantinePath: string, candidatePath
   if (pathLocationIsWithin(quarantineLocations, candidateLocations)) return true;
 
   if (process.platform !== 'linux') return false;
-  const [quarantineLocation, candidateLocation] = await linuxMountLocations([
-    quarantineRealPath,
-    candidatePath,
-  ]);
+  const { mounts, locations } = await linuxMountLocations([quarantineRealPath, candidatePath]);
+  const [quarantineLocation, candidateLocation] = locations;
+  const mountedQuarantineLocations = mounts
+    .filter((mount) => isWithinPath(quarantineRealPath, mount.mountPoint))
+    .map((mount) => ({ device: mount.device, physicalPath: path.resolve('/', mount.root) }));
   return Boolean(
     quarantineLocation && candidateLocation &&
     quarantineLocation.device === candidateLocation.device &&
     isWithinPath(quarantineLocation.physicalPath, candidateLocation.physicalPath),
+  ) || Boolean(
+    candidateLocation && mountedQuarantineLocations.some((mount) =>
+      mount.device === candidateLocation.device &&
+      isWithinPath(mount.physicalPath, candidateLocation.physicalPath),
+    ),
   );
 }
 
@@ -1026,8 +1038,11 @@ export class LocalMusicFolderService {
   private async resolveBrowsableDirectory(
     folderId: string,
     relativePath: string,
-  ): Promise<{ absolutePath: string; relativePath: string }> {
-    if (!isValidBrowsableRelativePath(relativePath)) {
+  ): Promise<{ absolutePath: string; relativePath: string; nativeRelativePath: string }> {
+    if (
+      !LocalFolderDirectoryPathSchema.safeParse({ relativePath }).success ||
+      !isValidBrowsableRelativePath(relativePath)
+    ) {
       throw new LocalFolderError(LOCAL_FOLDER_PATH_INVALID, 400);
     }
 
@@ -1093,9 +1108,11 @@ export class LocalMusicFolderService {
       throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
     }
 
+    const nativeRelativePath = path.relative(rootPath, absolutePath);
     return {
       absolutePath,
-      relativePath: path.relative(rootPath, absolutePath).split(path.sep).join('/'),
+      relativePath: nativeRelativePath.split(path.sep).join('/'),
+      nativeRelativePath,
     };
   }
 

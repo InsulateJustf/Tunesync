@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, File, FileQuestion, Folder, Link2, RefreshCw } from 'lucide-react';
-import type {
-  LocalFolderDirectoryEntriesDto,
-  LocalFolderDirectoryEntryDto,
-  LocalMusicFolderDto,
+import {
+  LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE,
+  type LocalFolderDirectoryEntriesDto,
+  type LocalFolderDirectoryEntryDto,
+  type LocalMusicFolderDto,
 } from '@tunesync/shared';
 import { api } from '../api';
 import { useI18n, type TranslationKey } from '../lib/i18n';
@@ -14,26 +15,15 @@ interface LocalFolderBrowserModalProps {
   onClose: () => void;
 }
 
-function entryKindLabel(entry: LocalFolderDirectoryEntryDto, t: (key: TranslationKey) => string): string {
-  switch (entry.kind) {
-    case 'DIRECTORY':
-      return t('localFolders.browser.kind.directory');
-    case 'FILE':
-      return t('localFolders.browser.kind.file');
-    case 'SYMLINK':
-      return t('localFolders.browser.kind.symlink');
-    case 'OTHER':
-      return t('localFolders.browser.kind.other');
-  }
-  return t('localFolders.browser.kind.other');
-}
-
-function entryIcon(entry: LocalFolderDirectoryEntryDto) {
-  if (entry.kind === 'DIRECTORY') return Folder;
-  if (entry.kind === 'SYMLINK') return Link2;
-  if (entry.kind === 'OTHER') return FileQuestion;
-  return File;
-}
+const ENTRY_PRESENTATION: Record<
+  LocalFolderDirectoryEntryDto['kind'],
+  { label: TranslationKey; icon: typeof File }
+> = {
+  DIRECTORY: { label: 'localFolders.browser.kind.directory', icon: Folder },
+  FILE: { label: 'localFolders.browser.kind.file', icon: File },
+  SYMLINK: { label: 'localFolders.browser.kind.symlink', icon: Link2 },
+  OTHER: { label: 'localFolders.browser.kind.other', icon: FileQuestion },
+};
 
 export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserModalProps) {
   const { t } = useI18n();
@@ -47,6 +37,7 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
 
   useEffect(() => {
     const sequence = ++requestSequence.current;
+    let fallingBackToLastPage = false;
     setLoading(true);
     setError(null);
     void api.getLocalFolderEntries(folder.id, { relativePath, page })
@@ -54,6 +45,7 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
         if (sequence !== requestSequence.current) return;
         const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
         if (page > lastPage) {
+          fallingBackToLastPage = true;
           setPage(lastPage);
           return;
         }
@@ -64,14 +56,18 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
         setError(requestError instanceof Error ? requestError.message : String(requestError));
       })
       .finally(() => {
-        if (sequence === requestSequence.current) setLoading(false);
+        if (sequence === requestSequence.current && !fallingBackToLastPage) setLoading(false);
       });
     return () => {
       if (sequence === requestSequence.current) requestSequence.current += 1;
     };
   }, [folder.id, relativePath, page, retryVersion]);
 
+  const invalidateRequest = () => {
+    requestSequence.current += 1;
+  };
   const navigateTo = (nextPath: string) => {
+    invalidateRequest();
     setResponse(null);
     setError(null);
     setLoading(true);
@@ -79,13 +75,17 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
     setRelativePath(nextPath);
   };
   const navigateToPage = (nextPage: number) => {
+    invalidateRequest();
     setResponse(null);
     setError(null);
     setLoading(true);
     setPage(nextPage);
   };
   const total = response?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / (response?.pageSize ?? 100)));
+  const totalPages = Math.max(
+    1,
+    Math.ceil(total / (response?.pageSize ?? LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE)),
+  );
   const segments = relativePath ? relativePath.split('/') : [];
 
   return (
@@ -100,14 +100,19 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
           aria-label={t('localFolders.browser.root')}
           className="flex flex-wrap items-center gap-1 text-sm"
         >
-          <button
-            type="button"
-            onClick={() => navigateTo('')}
-            aria-current={relativePath ? undefined : 'page'}
-            className="max-w-full truncate rounded px-1 py-1 font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-zinc-800"
-          >
-            {folder.name || t('localFolders.browser.root')}
-          </button>
+          {relativePath === '' && page === 1 ? (
+            <span aria-current="page" className="max-w-full truncate px-1 py-1 font-medium text-slate-800 dark:text-zinc-100">
+              {folder.name || t('localFolders.browser.root')}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => navigateTo('')}
+              className="max-w-full truncate rounded px-1 py-1 font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-zinc-800"
+            >
+              {folder.name || t('localFolders.browser.root')}
+            </button>
+          )}
           {segments.map((segment, index) => {
             const segmentPath = segments.slice(0, index + 1).join('/');
             const isCurrent = index === segments.length - 1;
@@ -140,7 +145,10 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => setRetryVersion((current) => current + 1)}
+                onClick={() => {
+                  invalidateRequest();
+                  setRetryVersion((current) => current + 1);
+                }}
                 loading={loading}
               >
                 {!loading && <RefreshCw className="size-3.5" />}
@@ -160,7 +168,8 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-zinc-800">
               {(response?.entries ?? []).map((entry) => {
-                const Icon = entryIcon(entry);
+                const presentation = ENTRY_PRESENTATION[entry.kind];
+                const Icon = presentation.icon;
                 const nextPath = relativePath ? `${relativePath}/${entry.name}` : entry.name;
                 const contents = (
                   <>
@@ -169,7 +178,7 @@ export function LocalFolderBrowserModal({ folder, onClose }: LocalFolderBrowserM
                       {entry.name}
                     </span>
                     <span className="shrink-0 text-xs text-slate-500 dark:text-zinc-400">
-                      {entryKindLabel(entry, t)}
+                      {t(presentation.label)}
                     </span>
                     {entry.kind === 'DIRECTORY' && (
                       <ChevronRight className="size-4 shrink-0 text-slate-400" aria-hidden="true" />

@@ -15,6 +15,8 @@ import {
   UpdateLocalMusicFolderSettingsSchema,
 } from '@tunesync/shared';
 import {
+  LOCAL_FOLDER_DIRECTORY_READ_FAILED,
+  LOCAL_FOLDER_PATH_INVALID,
   LocalFolderError,
   type LocalMusicFolderService,
 } from '../core/local-folder.js';
@@ -200,7 +202,7 @@ export function registerLocalFolderRoutes(
     const { id } = req.params as { id: string };
     const parsed = LocalFolderDirectoryEntriesQuerySchema.safeParse(req.query ?? {});
     if (!parsed.success) {
-      return reply.code(400).send({ error: 'Local folder path is invalid' });
+      return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
     }
     try {
       return await localFolderService.listDirectoryEntries(id, parsed.data);
@@ -208,7 +210,7 @@ export function registerLocalFolderRoutes(
       if (err instanceof LocalFolderError) {
         return reply.code(err.statusCode).send({ error: err.message });
       }
-      return reply.code(500).send({ error: 'Could not read local directory' });
+      return reply.code(500).send({ error: LOCAL_FOLDER_DIRECTORY_READ_FAILED });
     }
   });
 

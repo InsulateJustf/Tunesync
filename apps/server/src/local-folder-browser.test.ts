@@ -60,9 +60,14 @@ describe('Local Music Folder filesystem browser', () => {
     fs.mkdirSync(path.join(root, 'Disc 2'));
     fs.writeFileSync(path.join(root, '._Song1.flac'), 'sidecar');
     fs.writeFileSync(path.join(root, 'notes.pdf'), 'document');
+    fs.writeFileSync(path.join(root, 'track.flac'), 'audio');
     fs.symlinkSync(outside, path.join(root, 'outside-link'), 'dir');
 
-    expect(folder.trackCount).toBe(0);
+    const tracksUrl = `/api/local-folders/${folder.id}/tracks`;
+    const indexedBefore = await bundle.app.inject({ method: 'GET', url: tracksUrl });
+    expect(indexedBefore.statusCode).toBe(200);
+    expect(indexedBefore.json()).toMatchObject({ total: 0, tracks: [] });
+
     const response = await bundle.app.inject({ method: 'GET', url: entriesUrl(folder.id) });
 
     expect(response.statusCode).toBe(200);
@@ -75,11 +80,15 @@ describe('Local Music Folder filesystem browser', () => {
         { name: '._Song1.flac', kind: 'FILE' },
         { name: 'notes.pdf', kind: 'FILE' },
         { name: 'outside-link', kind: 'SYMLINK' },
+        { name: 'track.flac', kind: 'FILE' },
       ],
-      total: 6,
+      total: 7,
       page: 1,
       pageSize: 100,
     });
+    const indexedAfter = await bundle.app.inject({ method: 'GET', url: tracksUrl });
+    expect(indexedAfter.statusCode).toBe(200);
+    expect(indexedAfter.json()).toMatchObject({ total: 0, tracks: [] });
     expect(fs.readdirSync(outside)).toEqual([]);
   });
 
@@ -117,6 +126,7 @@ describe('Local Music Folder filesystem browser', () => {
 
   it('rejects malformed relative paths and maps missing directories to sanitized errors', async () => {
     const { bundle, root, folder } = await createFixture();
+    fs.writeFileSync(path.join(root, 'notes.pdf'), 'document');
     const invalidPaths = ['/etc', '../outside', '.', 'child/', 'child//nested', 'child/../outside', '\u0000'];
     for (const relativePath of invalidPaths) {
       const response = await bundle.app.inject({
@@ -148,6 +158,13 @@ describe('Local Music Folder filesystem browser', () => {
     const fileEntry = await bundle.app.inject({ method: 'GET', url: entriesUrl(folder.id, 'notes.pdf') });
     expect(fileEntry.statusCode).toBe(404);
     expect(fileEntry.json()).toEqual({ error: 'Local folder directory was not found' });
+    const childOfFile = await bundle.app.inject({
+      method: 'GET',
+      url: entriesUrl(folder.id, 'notes.pdf/child'),
+    });
+    expect(childOfFile.statusCode).toBe(404);
+    expect(childOfFile.json()).toEqual({ error: 'Local folder directory was not found' });
+    expect(childOfFile.body).not.toContain(root);
 
     const oversizedPath = await bundle.app.inject({
       method: 'GET',
