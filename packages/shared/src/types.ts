@@ -1322,6 +1322,21 @@ export interface LocalMusicFolderSettingsDto {
   quarantineDir: string | null;
 }
 
+export type LocalFolderDirectoryEntryKind = 'DIRECTORY' | 'FILE' | 'SYMLINK' | 'OTHER';
+
+export interface LocalFolderDirectoryEntryDto {
+  name: string;
+  kind: LocalFolderDirectoryEntryKind;
+}
+
+export interface LocalFolderDirectoryEntriesDto {
+  relativePath: string;
+  entries: LocalFolderDirectoryEntryDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 export interface LocalMusicFolderDto {
   id: string;
   name: string;

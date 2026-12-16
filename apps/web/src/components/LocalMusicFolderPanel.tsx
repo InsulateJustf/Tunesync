@@ -26,6 +26,7 @@ import type {
 import { api } from '../api';
 import { formatSizeBytes } from '../lib/format';
 import { useI18n } from '../lib/i18n';
+import { LocalFolderBrowserModal } from './LocalFolderBrowserModal';
 import { LocalFolderDedupView } from './LocalFolderDedupView';
 import { LocalFolderOrganizeView } from './LocalFolderOrganizeView';
 import { LocalFileOperationHistoryView } from './LocalFileOperationHistoryView';
@@ -48,6 +49,7 @@ import {
 
 interface LocalMusicFolderPanelProps {
   accounts: PlatformAccountDto[];
+  canBrowseLocalFiles: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
   onImportFolderTracks: (folderName: string, tracks: ParsedTransferTrack[]) => void;
 }
@@ -76,6 +78,7 @@ function downloadTextFile(fileName: string, content: string, mimeType: string) {
 
 export function LocalMusicFolderPanel({
   accounts,
+  canBrowseLocalFiles,
   onNotify,
   onImportFolderTracks,
 }: LocalMusicFolderPanelProps) {
@@ -98,11 +101,16 @@ export function LocalMusicFolderPanel({
 
   // Browse tracks modal
   const [browseFolder, setBrowseFolder] = useState<LocalMusicFolderDto | null>(null);
+  const [browseFilesFolder, setBrowseFilesFolder] = useState<LocalMusicFolderDto | null>(null);
   const [browseQuery, setBrowseQuery] = useState('');
   const [browseLosslessOnly, setBrowseLosslessOnly] = useState(false);
   const [browsePage, setBrowsePage] = useState(1);
   const [browseData, setBrowseData] = useState<LocalMusicFolderTracksResponseDto | null>(null);
   const [browseLoading, setBrowseLoading] = useState(false);
+
+  useEffect(() => {
+    if (!canBrowseLocalFiles) setBrowseFilesFolder(null);
+  }, [canBrowseLocalFiles]);
 
   // Match streaming playlist modal
   const [matchFolder, setMatchFolder] = useState<LocalMusicFolderDto | null>(null);
@@ -575,6 +583,16 @@ export function LocalMusicFolderPanel({
                         <ListMusic className="size-3.5" />
                         {t('localFolders.browseTracks')}
                       </Button>
+                        {canBrowseLocalFiles && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setBrowseFilesFolder(folder)}
+                          >
+                            <FolderOpen className="size-3.5" />
+                            {t('localFolders.browseFiles')}
+                          </Button>
+                        )}
                       <Button
                         variant="primary"
                         size="sm"
@@ -720,6 +738,14 @@ export function LocalMusicFolderPanel({
           </div>
         </div>
       </Modal>
+
+      {canBrowseLocalFiles && browseFilesFolder && (
+        <LocalFolderBrowserModal
+          key={browseFilesFolder.id}
+          folder={browseFilesFolder}
+          onClose={() => setBrowseFilesFolder(null)}
+        />
+      )}
 
       {/* Match Streaming Playlist <-> Local Folder Modal */}
       <Modal

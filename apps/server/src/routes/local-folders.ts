@@ -8,6 +8,7 @@ import {
   LocalFileOperationItemSelectionSchema,
   LocalFileOperationListQuerySchema,
   LocalFileOperationPurgeSchema,
+  LocalFolderDirectoryEntriesQuerySchema,
   LocalMusicFolderTracksQuerySchema,
   MatchPlaylistToLocalFolderSchema,
   ReorderLocalMusicFoldersSchema,
@@ -193,6 +194,22 @@ export function registerLocalFolderRoutes(
     return runMaybeAsync(req, reply, `local-folder-scan:${id}`, () => localFolderService.scanFolder(id), {
       getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
     });
+  });
+
+  app.get('/api/local-folders/:id/entries', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = LocalFolderDirectoryEntriesQuerySchema.safeParse(req.query ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Local folder path is invalid' });
+    }
+    try {
+      return await localFolderService.listDirectoryEntries(id, parsed.data);
+    } catch (err) {
+      if (err instanceof LocalFolderError) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      return reply.code(500).send({ error: 'Could not read local directory' });
+    }
   });
 
   app.get('/api/local-folders/:id/tracks', async (req, reply) => {

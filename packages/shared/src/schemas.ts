@@ -1799,6 +1799,17 @@ export const LocalFileOperationListQuerySchema = z.object({
 });
 export type LocalFileOperationListQuery = z.infer<typeof LocalFileOperationListQuerySchema>;
 
+export const LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE = 100;
+
+export const LocalFolderDirectoryPathSchema = z.object({
+  relativePath: z.string().max(4000).refine((value) => !value.includes(String.fromCharCode(0))).default(''),
+});
+
+export const LocalFolderDirectoryEntriesQuerySchema = LocalFolderDirectoryPathSchema.extend({
+  page: z.coerce.number().int().min(1).optional().default(1),
+});
+export type LocalFolderDirectoryEntriesQuery = z.infer<typeof LocalFolderDirectoryEntriesQuerySchema>;
+
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   losslessOnly: QueryBoolSchema,

@@ -67,6 +67,7 @@ import type {
   LibraryFiltersDto,
   LibraryListResponseDto,
   LocalBackupFileDto,
+  LocalFolderDirectoryEntriesDto,
   LocalFolderDedupScanInput,
   LocalFolderDedupScanResultDto,
   LocalFolderDedupQuarantineInput,
@@ -216,7 +217,11 @@ function formatGatewayErrorMessage(status: number, rawText: string): string | nu
   return null;
 }
 
-async function parseErrorResponse(res: Response): Promise<Error> {
+interface ApiError extends Error {
+  status?: number;
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiError> {
   const text = await res.text();
   const isEn = getActiveLocale() === 'en-US';
   let parsedMsg: string | null = null;
@@ -239,15 +244,13 @@ async function parseErrorResponse(res: Response): Promise<Error> {
   if (res.status === 401 && code === 'AUTH_REQUIRED' && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('tunesync:auth-required'));
   }
-  if (parsedMsg) {
-    return new Error(localizeAlertMessage(parsedMsg, isEn));
-  }
-  const gatewayMsg = formatGatewayErrorMessage(res.status, text);
-  if (gatewayMsg) {
-    return new Error(gatewayMsg);
-  }
-  const localizedMsg = localizeAlertMessage(text, isEn);
-  return new Error(localizedMsg || `HTTP ${res.status}`);
+  const gatewayMsg = parsedMsg ? null : formatGatewayErrorMessage(res.status, text);
+  const localizedMsg = parsedMsg
+    ? localizeAlertMessage(parsedMsg, isEn)
+    : (gatewayMsg ?? localizeAlertMessage(text, isEn)) || `HTTP ${res.status}`;
+  const error = new Error(localizedMsg) as ApiError;
+  error.status = res.status;
+  return error;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -291,6 +294,7 @@ interface AsyncJobPollResponse<T> {
   status: 'RUNNING' | 'COMPLETED' | 'FAILED';
   result?: T;
   error?: string;
+  errorStatusCode?: number;
 }
 
 /**
@@ -369,7 +373,9 @@ async function requestAsync<T>(path: string, init?: RequestInit): Promise<T> {
     }
     if (job.status === 'FAILED') {
       const localized = localizeAlertMessage(job.error || 'Task failed', isEn);
-      throw new Error(localized || 'Task failed');
+      const error = new Error(localized || 'Task failed') as ApiError;
+      error.status = job.errorStatusCode;
+      throw error;
     }
   }
 }
@@ -1508,6 +1514,13 @@ export const api = {
       `/api/local-folders/operations/${encodeURIComponent(batchId)}/purge`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
+  getLocalFolderEntries: (id: string, params?: { relativePath?: string; page?: number }) => {
+    const query = new URLSearchParams({ relativePath: params?.relativePath ?? '' });
+    if (params?.page !== undefined) query.set('page', String(params.page));
+    return request<LocalFolderDirectoryEntriesDto>(
+      `/api/local-folders/${encodeURIComponent(id)}/entries?${query.toString()}`,
+    );
+  },
   getLocalFolderTracks: (
     id: string,
     params?: { q?: string; losslessOnly?: boolean; page?: number; pageSize?: number },

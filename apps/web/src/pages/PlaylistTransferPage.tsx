@@ -105,6 +105,7 @@ import {
 interface PlaylistTransferPageProps {
   accounts: PlatformAccountDto[];
   onNotify: (msg: string, isError?: boolean) => void;
+  canBrowseLocalFiles: boolean;
 }
 
 type MainTab = 'import' | 'export' | 'local_folders';
@@ -282,7 +283,7 @@ function writeTransferTab(tab: MainTab): void {
   window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPageProps) {
+export function PlaylistTransferPage({ accounts, onNotify, canBrowseLocalFiles }: PlaylistTransferPageProps) {
   const { t, isEn } = useI18n();
   const [activeTab, setActiveTab] = useState<MainTab>(tabFromLocation);
   const currentPagePath = useRef(window.location.pathname);
@@ -1372,6 +1373,7 @@ export function PlaylistTransferPage({ accounts, onNotify }: PlaylistTransferPag
       {activeTab === 'local_folders' && (
         <LocalMusicFolderPanel
           accounts={accounts}
+          canBrowseLocalFiles={canBrowseLocalFiles}
           onNotify={onNotify}
           onImportFolderTracks={handleImportLocalFolderTracks}
         />

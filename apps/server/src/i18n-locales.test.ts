@@ -402,5 +402,15 @@ describe('Web UI i18n Locale Packs', () => {
       .toBe('目标文件系统无法在避免覆盖风险的情况下安全落位已校验副本（EIO）。');
     expect(localizeAlertMessage('Startup reconciliation could not verify target file (EIO); it was preserved for review.', false))
       .toBe('启动对账无法核验目标文件（EIO），已保留文件供核查。');
+    for (const [message, expected] of [
+      ['Local folder path is invalid', '本地目录路径无效'],
+      ['Selected release exceeds the 100,000 track limit. Choose a smaller directory.', '所选发行超过 100,000 首曲目的限制。请选择更小的目录。'],
+      ['Local folder entry is not accessible', '无法访问本地目录条目'],
+      ['Local folder directory was not found', '未找到本地目录'],
+      ['Local release selection changed. Identify the directory again.', '本地发行选择已变化。请重新识别此目录。'],
+      ['Could not read local directory', '无法读取本地目录'],
+    ]) {
+      expect(localizeAlertMessage(message, false)).toBe(expected);
+    }
   });
 });
