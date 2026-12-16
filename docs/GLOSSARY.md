@@ -18,6 +18,10 @@ _Avoid_: Partial scan, failed scan
 Embedded audio metadata containing at least a title or an artist/album-artist, distinguishing genuinely tagged files from filename-inferred metadata.
 _Avoid_: Valid tags, full tags
 
+**Release Edition**:
+A particular issue of an album, EP, or single that a user can confirm when identifying local audio tracks.
+_Avoid_: Recording version, release group
+
 **Sidecar**:
 A same-stem lyric or text companion file (`.lrc`, `.txt`) paired with a single audio track, excluding shared album assets such as cover art.
 _Avoid_: Attachment, companion asset, album art
@@ -55,7 +59,7 @@ Permanent deletion of files that are already isolated inside a Quarantine batch.
 _Avoid_: Delete, remove, clean
 
 **Organize**:
-Rearranging local audio files and their Sidecars into paths derived from read-only embedded tags, either within their current Local Music Folder (`In-Place`) or into a designated root (`Consolidate`).
+Rearranging local audio files and their Sidecars into paths derived from read-only embedded tags, either within their current Local Music Folder (`In-Place`) or into a designated root (`Consolidate`). A confirmed Release Edition may supply the album name, album artist, and year for the destination path.
 _Avoid_: Sync, migrate, tag edit
 
 **Consolidate**:

@@ -68,6 +68,8 @@ import type {
   LibraryListResponseDto,
   LocalBackupFileDto,
   LocalFolderDirectoryEntriesDto,
+  LocalFolderIdentifyReleaseInput,
+  LocalFolderReleaseIdentificationDto,
   LocalFolderDedupScanInput,
   LocalFolderDedupScanResultDto,
   LocalFolderDedupQuarantineInput,
@@ -1521,6 +1523,11 @@ export const api = {
       `/api/local-folders/${encodeURIComponent(id)}/entries?${query.toString()}`,
     );
   },
+  identifyLocalFolderRelease: (id: string, body: LocalFolderIdentifyReleaseInput) =>
+    requestAsync<LocalFolderReleaseIdentificationDto>(
+      `/api/local-folders/${encodeURIComponent(id)}/entries/identify-release`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   getLocalFolderTracks: (
     id: string,
     params?: { q?: string; losslessOnly?: boolean; page?: number; pageSize?: number },

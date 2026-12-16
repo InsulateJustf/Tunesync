@@ -1810,6 +1810,11 @@ export const LocalFolderDirectoryEntriesQuerySchema = LocalFolderDirectoryPathSc
 });
 export type LocalFolderDirectoryEntriesQuery = z.infer<typeof LocalFolderDirectoryEntriesQuerySchema>;
 
+export const LocalFolderIdentifyReleaseSchema = LocalFolderDirectoryPathSchema.extend({
+  groupKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+});
+export type LocalFolderIdentifyReleaseInput = z.infer<typeof LocalFolderIdentifyReleaseSchema>;
+
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   losslessOnly: QueryBoolSchema,

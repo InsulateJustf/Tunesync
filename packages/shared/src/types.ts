@@ -1337,6 +1337,38 @@ export interface LocalFolderDirectoryEntriesDto {
   pageSize: number;
 }
 
+export interface LocalFolderReleaseGroupDto {
+  groupKey: string;
+  snapshot: string;
+  album: string;
+  artist: string;
+  fileCount: number;
+}
+
+export type LocalFolderReleaseType = 'ALBUM' | 'EP' | 'SINGLE' | 'OTHER' | 'UNKNOWN';
+
+export interface LocalFolderReleaseCandidateDto {
+  mbid: string;
+  title: string;
+  artist: string;
+  date: string | null;
+  country: string | null;
+  formats: string[];
+  trackCount: number | null;
+  disambiguation: string | null;
+  type: LocalFolderReleaseType;
+}
+
+export interface LocalFolderReleaseIdentificationDto {
+  groups: LocalFolderReleaseGroupDto[];
+  unidentifiedAudioCount: number;
+  untaggedArtistAlbums: string[];
+  groupKey: string | null;
+  lookupStatus: 'NOT_REQUESTED' | 'MATCHES' | 'NO_MATCH' | 'UNAVAILABLE';
+  candidates: LocalFolderReleaseCandidateDto[];
+  nextOffset: number | null;
+}
+
 export interface LocalMusicFolderDto {
   id: string;
   name: string;

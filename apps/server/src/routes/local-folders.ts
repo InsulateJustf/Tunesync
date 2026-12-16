@@ -9,6 +9,7 @@ import {
   LocalFileOperationListQuerySchema,
   LocalFileOperationPurgeSchema,
   LocalFolderDirectoryEntriesQuerySchema,
+  LocalFolderIdentifyReleaseSchema,
   LocalMusicFolderTracksQuerySchema,
   MatchPlaylistToLocalFolderSchema,
   ReorderLocalMusicFoldersSchema,
@@ -212,6 +213,23 @@ export function registerLocalFolderRoutes(
       }
       return reply.code(500).send({ error: LOCAL_FOLDER_DIRECTORY_READ_FAILED });
     }
+  });
+
+  app.post('/api/local-folders/:id/entries/identify-release', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = LocalFolderIdentifyReleaseSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
+    }
+    return runMaybeAsync(
+      req,
+      reply,
+      `local-folder-release-identify:${id}`,
+      () => localFolderService.identifyDirectoryRelease(id, parsed.data),
+      {
+        getErrorStatusCode: (error) => (error instanceof LocalFolderError ? error.statusCode : 500),
+      },
+    );
   });
 
   app.get('/api/local-folders/:id/tracks', async (req, reply) => {

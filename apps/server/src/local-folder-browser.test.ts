@@ -1,6 +1,9 @@
+import { once } from 'node:events';
 import fs from 'node:fs';
+import http, { type Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { buildServer, type ServerBundle } from './app.js';
@@ -9,6 +12,8 @@ import { appSettings } from './db/index.js';
 
 const bundles: ServerBundle[] = [];
 const tempDirs: string[] = [];
+const musicBrainzServers: Server[] = [];
+let previousMusicBrainzApiBase: string | undefined;
 
 function tempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -46,7 +51,54 @@ function extractSessionCookie(setCookie: string | string[] | undefined): string 
   return sessionCookie.split(';')[0]!;
 }
 
+function buildFlac(tags: Record<string, string>): Buffer {
+  const streamInfo = Buffer.alloc(34);
+  const entries = Object.entries(tags).map(([key, value]) => Buffer.from(`${key}=${value}`));
+  const vendor = Buffer.from('TunesyncTest');
+  const comments = [Buffer.alloc(4), vendor, Buffer.alloc(4)];
+  comments[0]!.writeUInt32LE(vendor.length);
+  comments[2]!.writeUInt32LE(entries.length);
+  for (const entry of entries) {
+    const length = Buffer.alloc(4);
+    length.writeUInt32LE(entry.length);
+    comments.push(length, entry);
+  }
+  const block = Buffer.concat(comments);
+  const header = Buffer.from([0x84, (block.length >> 16) & 0xff, (block.length >> 8) & 0xff, block.length & 0xff]);
+  return Buffer.concat([Buffer.from('fLaC'), Buffer.from([0, 0, 0, 34]), streamInfo, header, block]);
+}
+
+async function startMusicBrainzStub(
+  handler: (requestUrl: URL) => { statusCode?: number; body: unknown },
+): Promise<void> {
+  if (previousMusicBrainzApiBase === undefined) {
+    previousMusicBrainzApiBase = process.env.MUSICBRAINZ_API_BASE;
+  }
+  const server = http.createServer((request, response) => {
+    const requestUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`);
+    const result = handler(requestUrl);
+    response.statusCode = result.statusCode ?? 200;
+    response.setHeader('Content-Type', 'application/json');
+    response.end(JSON.stringify(result.body));
+  });
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('MusicBrainz test server did not bind a TCP port');
+  process.env.MUSICBRAINZ_API_BASE = `http://127.0.0.1:${address.port}/ws/2`;
+  musicBrainzServers.push(server);
+}
+
 afterEach(async () => {
+  for (const server of musicBrainzServers.splice(0)) {
+    const closed = once(server, 'close');
+    server.close();
+    await closed;
+  }
+  if (previousMusicBrainzApiBase === undefined) delete process.env.MUSICBRAINZ_API_BASE;
+  else process.env.MUSICBRAINZ_API_BASE = previousMusicBrainzApiBase;
+  previousMusicBrainzApiBase = undefined;
   await Promise.all(bundles.splice(0).map((bundle) => bundle.app.close()));
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -241,6 +293,294 @@ describe('Local Music Folder filesystem browser', () => {
     expect(replaced.statusCode).toBe(404);
     expect(replaced.json()).toEqual({ error: 'Local folder directory was not found' });
     expect(replaced.body).not.toContain(fileFixture.root);
+  });
+
+  it('ignores empty, dot, nested, linked, and non-audio entries during release identification', async () => {
+    let requestCount = 0;
+    await startMusicBrainzStub(() => {
+      requestCount += 1;
+      return { body: { releases: [], count: 0, offset: 0 } };
+    });
+    const { bundle, root, folder } = await createFixture();
+    fs.mkdirSync(path.join(root, 'Nested'));
+    fs.writeFileSync(path.join(root, '._Song1.flac'), buildFlac({ ALBUM: 'Sidecar', ARTIST: 'Artist' }));
+    fs.writeFileSync(path.join(root, 'notes.pdf'), 'not audio');
+    fs.writeFileSync(path.join(root, 'Nested', 'nested.flac'), buildFlac({ ALBUM: 'Nested', ARTIST: 'Artist' }));
+    fs.symlinkSync(path.join(root, 'Nested', 'nested.flac'), path.join(root, 'linked.flac'));
+
+    const empty = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toMatchObject({
+      groups: [],
+      unidentifiedAudioCount: 0,
+      untaggedArtistAlbums: [],
+      groupKey: null,
+      lookupStatus: 'NOT_REQUESTED',
+      candidates: [],
+    });
+    expect(requestCount).toBe(0);
+
+    const invalid = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: 'bad//path' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toEqual({ error: 'Local folder path is invalid' });
+
+    fs.writeFileSync(path.join(root, 'untagged-one.flac'), buildFlac({ ALBUM: 'No Artist Album' }));
+    fs.writeFileSync(path.join(root, 'untagged-two.flac'), buildFlac({ ALBUM: 'No Artist Album' }));
+    fs.writeFileSync(path.join(root, 'unknown.flac'), buildFlac({ ALBUM: 'Unknown Artist Album', ARTIST: 'uNkNoWn ArTiSt' }));
+    const untagged = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(untagged.statusCode).toBe(200);
+    expect(untagged.json()).toMatchObject({
+      groups: [],
+      unidentifiedAudioCount: 3,
+      untaggedArtistAlbums: ['No Artist Album', 'Unknown Artist Album'],
+      lookupStatus: 'NOT_REQUESTED',
+      candidates: [],
+    });
+    expect(requestCount).toBe(0);
+    expect((await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folder.id}/tracks` })).json())
+      .toMatchObject({ total: 0, tracks: [] });
+  });
+
+  it('lists multiple local releases without querying MusicBrainz and queries the chosen comma-artist group', async () => {
+    const requests: URL[] = [];
+    await startMusicBrainzStub((requestUrl) => {
+      requests.push(requestUrl);
+      return {
+        body: {
+          count: 11,
+          offset: 0,
+          releases: [
+            {
+              id: '123e4567-e89b-12d3-a456-426614174000',
+              title: 'First edition',
+              date: '1987-10-10',
+              country: 'US',
+              disambiguation: 'Original CD',
+              'artist-credit': [{ name: 'Earth, Wind & Fire' }],
+              media: [{ format: 'CD' }, { format: ' CD ' }, { format: '' }, { format: 'Digital Media' }],
+              'track-count': 9,
+              'release-group': { 'primary-type': 'Album' },
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174000',
+              title: 'Duplicate MBID',
+              'artist-credit': [{ name: 'Earth, Wind & Fire' }],
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174001',
+              title: 'Short release',
+              'artist-credit': [{ artist: { name: 'Earth, Wind & Fire' } }],
+              media: [{ format: 'Digital Media' }],
+              'track-count': 4,
+              'release-group': { 'primary-type': 'EP' },
+            },
+            { id: 'invalid-mbid', title: 'Invalid id', 'artist-credit': [{ name: 'Artist' }] },
+            { id: '123e4567-e89b-12d3-a456-426614174002', title: '   ', 'artist-credit': [{ name: 'Artist' }] },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174003',
+              title: `Bad\u0000Title`,
+              'artist-credit': [{ name: 'Artist' }],
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174004',
+              title: 'Single release',
+              'artist-credit': [{ name: 'Earth, Wind & Fire' }],
+              'track-count': -1,
+              'release-group': { 'primary-type': 'Single' },
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174005',
+              title: 'Other release',
+              'artist-credit': [{ name: 'Earth, Wind & Fire' }],
+              'release-group': { 'primary-type': 'Compilation' },
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174006',
+              title: 'Unknown type release',
+              'artist-credit': [{ name: 'Earth, Wind & Fire' }],
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174007',
+              title: 'Artist missing',
+              'artist-credit': [{}],
+            },
+            {
+              id: '123e4567-e89b-12d3-a456-426614174008',
+              title: 'T'.repeat(1001),
+              'artist-credit': [{ name: 'Earth, Wind & Fire' }],
+            },
+          ],
+        },
+      };
+    });
+    const { bundle, root, folder } = await createFixture();
+    fs.writeFileSync(path.join(root, 'z-song.flac'), buildFlac({ ALBUM: 'Zulu', ARTIST: 'Zulu Artist' }));
+    fs.writeFileSync(path.join(root, 'b-song.flac'), buildFlac({ ALBUM: 'Album "Blue"', ARTIST: 'Earth, Wind & Fire' }));
+    fs.writeFileSync(path.join(root, 'a-song.flac'), buildFlac({ ALBUM: 'Album "Blue"', ARTIST: 'earth, wind & fire' }));
+
+    const unselected = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(unselected.statusCode).toBe(200);
+    expect(unselected.json()).toMatchObject({
+      groups: [
+        {
+          album: 'Album "Blue"',
+          artist: 'earth, wind & fire',
+          fileCount: 2,
+          groupKey: '195b572254c6ae9b9efae519fc312fe2ac40864eecbac79c65b972d48842d534',
+          snapshot: '8f4956d32438c90e83ecd3758c8f54f1fd4341c920649a27fc22c4ea0f8c9920',
+        },
+        { album: 'Zulu', artist: 'Zulu Artist', fileCount: 1 },
+      ],
+      unidentifiedAudioCount: 0,
+      groupKey: null,
+      lookupStatus: 'NOT_REQUESTED',
+      candidates: [],
+    });
+    expect(requests).toHaveLength(0);
+
+    const selectedGroup = unselected.json().groups[0];
+    const missingGroup = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '', groupKey: '0'.repeat(64) },
+    });
+    expect(missingGroup.statusCode).toBe(409);
+    expect(missingGroup.json()).toEqual({
+      error: 'Local release selection changed. Identify the directory again.',
+    });
+    expect(requests).toHaveLength(0);
+
+    const selected = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '', groupKey: selectedGroup.groupKey },
+    });
+    expect(selected.statusCode).toBe(200);
+    expect(selected.json()).toMatchObject({
+      groupKey: selectedGroup.groupKey,
+      lookupStatus: 'MATCHES',
+      candidates: [
+        {
+          mbid: '123e4567-e89b-12d3-a456-426614174000',
+          title: 'First edition',
+          artist: 'Earth, Wind & Fire',
+          date: '1987-10-10',
+          country: 'US',
+          formats: ['CD', 'Digital Media'],
+          trackCount: 9,
+          disambiguation: 'Original CD',
+          type: 'ALBUM',
+        },
+        {
+          mbid: '123e4567-e89b-12d3-a456-426614174001',
+          title: 'Short release',
+          artist: 'Earth, Wind & Fire',
+          formats: ['Digital Media'],
+          trackCount: 4,
+          type: 'EP',
+        },
+        {
+          mbid: '123e4567-e89b-12d3-a456-426614174004',
+          title: 'Single release',
+          artist: 'Earth, Wind & Fire',
+          type: 'SINGLE',
+          trackCount: null,
+        },
+        {
+          mbid: '123e4567-e89b-12d3-a456-426614174005',
+          title: 'Other release',
+          artist: 'Earth, Wind & Fire',
+          type: 'OTHER',
+          trackCount: null,
+        },
+        {
+          mbid: '123e4567-e89b-12d3-a456-426614174006',
+          title: 'Unknown type release',
+          artist: 'Earth, Wind & Fire',
+          type: 'UNKNOWN',
+          trackCount: null,
+        },
+      ],
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.pathname).toBe('/ws/2/release');
+    expect(requests[0]!.searchParams.get('query'))
+      .toBe('release:"Album \\"Blue\\"" AND artist:"earth, wind & fire"');
+    expect([...requests[0]!.searchParams.keys()].sort()).toEqual(['fmt', 'limit', 'offset', 'query']);
+    expect(requests[0]!.searchParams.get('fmt')).toBe('json');
+    expect(requests[0]!.searchParams.get('limit')).toBe('25');
+    expect(requests[0]!.searchParams.get('offset')).toBe('0');
+    expect((await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folder.id}/tracks` })).json())
+      .toMatchObject({ total: 0, tracks: [] });
+  });
+
+  it('keeps the local release group for empty and unavailable MusicBrainz results', async () => {
+    let statusCode = 200;
+    let body: unknown = { releases: [], count: 0, offset: 0 };
+    await startMusicBrainzStub(() => ({ statusCode, body }));
+    const { bundle, root, folder } = await createFixture();
+    fs.writeFileSync(path.join(root, 'song.flac'), buildFlac({ ALBUM: 'Local Album', ARTIST: 'Local Artist' }));
+
+    const noMatch = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(noMatch.statusCode).toBe(200);
+    expect(noMatch.json()).toMatchObject({
+      groups: [{ album: 'Local Album', artist: 'Local Artist', fileCount: 1 }],
+      groupKey: expect.any(String),
+      lookupStatus: 'NO_MATCH',
+      candidates: [],
+    });
+
+    const asyncStart = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      headers: { 'x-tunesync-async': '1' },
+      payload: { relativePath: '' },
+    });
+    expect(asyncStart.statusCode).toBe(202);
+    const { jobId } = asyncStart.json<{ jobId: string }>();
+    let completedJob: { status: string; result?: { lookupStatus: string } } | null = null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await delay(20);
+      const jobResponse = await bundle.app.inject({ method: 'GET', url: `/api/jobs/${jobId}` });
+      completedJob = jobResponse.json<{ status: string; result?: { lookupStatus: string } }>();
+      if (completedJob.status !== 'RUNNING') break;
+    }
+    expect(completedJob?.status).toBe('COMPLETED');
+    expect(completedJob?.result).toMatchObject({ lookupStatus: 'NO_MATCH' });
+
+    statusCode = 503;
+    body = { error: 'busy' };
+    const unavailable = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(unavailable.statusCode).toBe(200);
+    expect(unavailable.json()).toMatchObject({
+      groups: [{ album: 'Local Album', artist: 'Local Artist', fileCount: 1 }],
+      lookupStatus: 'UNAVAILABLE',
+      candidates: [],
+    });
   });
 
   it('denies every protected entries endpoint method to members and permits browser GET and HEAD for admins', async () => {
