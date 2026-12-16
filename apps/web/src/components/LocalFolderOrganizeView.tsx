@@ -145,6 +145,8 @@ export function LocalFolderOrganizeView({
   const [previewing, setPreviewing] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [executeOpen, setExecuteOpen] = useState(false);
+  const [previewExceptionDetailsOpen, setPreviewExceptionDetailsOpen] = useState(false);
+  const [confirmationExceptionDetailsOpen, setConfirmationExceptionDetailsOpen] = useState(false);
   const initializedFolders = useRef(false);
   const previewGeneration = useRef(0);
   const folderCatalogRef = useRef<string | null>(null);
@@ -199,6 +201,12 @@ export function LocalFolderOrganizeView({
     return counts;
   }, [previewItems]);
   const confirmationItems = previewItems.filter((item) => item.status !== 'READY' || item.reason);
+  const sampleItem = readyItems[0];
+  const sampleFileName = sampleItem?.targetPath.split(/[\\/]/).pop() ?? '';
+  useEffect(() => {
+    setPreviewExceptionDetailsOpen(false);
+    setConfirmationExceptionDetailsOpen(false);
+  }, [preview]);
   const previewCanRun = form.folderIds.length > 0 && Boolean(form.template.trim()) &&
     (form.locationMode === 'IN_PLACE' || Boolean(form.targetRootPath.trim()));
   const presetOptions: SelectOption[] = [
@@ -232,6 +240,8 @@ export function LocalFolderOrganizeView({
     setPreview(null);
     setPreviewing(false);
     setExecuteOpen(false);
+    setPreviewExceptionDetailsOpen(false);
+    setConfirmationExceptionDetailsOpen(false);
   };
 
   const updateForm = (update: Partial<OrganizeForm> | ((current: OrganizeForm) => OrganizeForm)) => {
@@ -265,6 +275,8 @@ export function LocalFolderOrganizeView({
     const generation = ++previewGeneration.current;
     setPreview(null);
     setPreviewing(true);
+    setPreviewExceptionDetailsOpen(false);
+    setConfirmationExceptionDetailsOpen(false);
     try {
       const result = await api.previewLocalFolderOrganize(toPreviewInput(form));
       if (generation === previewGeneration.current) setPreview(result);
@@ -532,7 +544,10 @@ export function LocalFolderOrganizeView({
               variant="primary"
               size="sm"
               disabled={readyItems.length === 0 || executing}
-              onClick={() => setExecuteOpen(true)}
+              onClick={() => {
+                setConfirmationExceptionDetailsOpen(false);
+                setExecuteOpen(true);
+              }}
             >
               <Play className="size-3.5" aria-hidden="true" />
               {t('localFolders.organize.executeAction')}
@@ -549,37 +564,51 @@ export function LocalFolderOrganizeView({
             <p className="rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
               {t('localFolders.organize.noPreviewItems')}
             </p>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-zinc-800">
-              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-zinc-900/70 text-slate-600 dark:text-zinc-300">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.source')}</th>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.target')}</th>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.status')}</th>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.reason')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                  {preview.items.map((item) => (
-                    <tr key={item.trackId}>
-                      <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">
-                        <span className="text-slate-400 dark:text-zinc-500">{item.folderName}: </span>{item.sourcePath}
-                      </td>
-                      <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</td>
-                      <td className="px-3 py-2">
-                        <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
-                      </td>
-                      <td className="max-w-xs break-words px-3 py-2 text-slate-600 dark:text-zinc-400">
-                        {item.reason
-                          ? localizeAlertMessage(item.reason, isEn)
-                          : item.status === 'READY' ? '—' : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          ) : sampleItem ? (
+            <div className="grid min-w-0 gap-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+                  {t('localFolders.organize.sampleFileName')}
+                </p>
+                <p className="break-all font-mono text-sm text-slate-800 dark:text-zinc-200">{sampleFileName}</p>
+              </div>
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+                  {t('localFolders.organize.sampleTargetPath')}
+                </p>
+                <p className="break-all font-mono text-sm text-slate-800 dark:text-zinc-200">{sampleItem.targetPath}</p>
+              </div>
             </div>
+          ) : (
+            <p className="rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
+              {t('localFolders.organize.noReadySample')}
+            </p>
+          )}
+          {confirmationItems.length > 0 && (
+            <details
+              className="rounded-lg border border-slate-200 dark:border-zinc-800 px-3 py-2"
+              open={previewExceptionDetailsOpen}
+              onToggle={(event) => setPreviewExceptionDetailsOpen(event.currentTarget.open)}
+            >
+              <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-zinc-300">
+                {t('localFolders.organize.toggleExceptionDetails')}
+              </summary>
+              {previewExceptionDetailsOpen && (
+                <div className="mt-3 max-h-80 space-y-3 overflow-y-auto">
+                  {confirmationItems.map((item) => (
+                    <div key={item.trackId} className="space-y-1 border-b border-slate-100 dark:border-zinc-800 pb-3 last:border-0 last:pb-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
+                        <span className="break-all font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</span>
+                      </div>
+                      <p className="break-words text-xs text-slate-600 dark:text-zinc-400">
+                        {item.reason ? localizeAlertMessage(item.reason, isEn) : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </details>
           )}
         </section>
       )}
@@ -587,7 +616,10 @@ export function LocalFolderOrganizeView({
       <Modal
         open={executeOpen && preview !== null}
         onClose={() => {
-          if (!executing) setExecuteOpen(false);
+          if (!executing) {
+            setExecuteOpen(false);
+            setConfirmationExceptionDetailsOpen(false);
+          }
         }}
         title={t('localFolders.organize.executeTitle')}
         description={t('localFolders.organize.executeDescription', {
@@ -615,27 +647,45 @@ export function LocalFolderOrganizeView({
             ))}
           </div>
           {confirmationItems.length > 0 && (
-            <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
-                {t('localFolders.organize.confirmationReasons')}
-              </h4>
-              <div className="max-h-52 space-y-2 overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 p-3">
-                {confirmationItems.map((item) => (
-                  <div key={item.trackId} className="space-y-1 border-b border-slate-100 dark:border-zinc-800 pb-2 last:border-0 last:pb-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
-                      <span className="break-all font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</span>
-                    </div>
-                    <p className="break-words text-xs text-slate-600 dark:text-zinc-400">
-                      {item.reason ? localizeAlertMessage(item.reason, isEn) : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
-                    </p>
+            <details
+              className="rounded-lg border border-slate-200 dark:border-zinc-800 px-3 py-2"
+              open={confirmationExceptionDetailsOpen}
+              onToggle={(event) => setConfirmationExceptionDetailsOpen(event.currentTarget.open)}
+            >
+              <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-zinc-300">
+                {t('localFolders.organize.toggleExceptionDetails')}
+              </summary>
+              {confirmationExceptionDetailsOpen && (
+                <div className="mt-3 space-y-2">
+                  <h4 className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+                    {t('localFolders.organize.confirmationReasons')}
+                  </h4>
+                  <div className="max-h-52 space-y-2 overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 p-3">
+                    {confirmationItems.map((item) => (
+                      <div key={item.trackId} className="space-y-1 border-b border-slate-100 dark:border-zinc-800 pb-2 last:border-0 last:pb-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
+                          <span className="break-all font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</span>
+                        </div>
+                        <p className="break-words text-xs text-slate-600 dark:text-zinc-400">
+                          {item.reason ? localizeAlertMessage(item.reason, isEn) : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
+                        </p>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            </div>
+                </div>
+              )}
+            </details>
           )}
           <div className="flex justify-end gap-2 border-t border-slate-100 dark:border-zinc-800 pt-3">
-            <Button variant="secondary" disabled={executing} onClick={() => setExecuteOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={executing}
+              onClick={() => {
+                setExecuteOpen(false);
+                setConfirmationExceptionDetailsOpen(false);
+              }}
+            >
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={executing} onClick={() => void executeOrganize()}>
