@@ -117,6 +117,11 @@ interface RawMetaAccumulator {
   codecFormat?: string;
 }
 
+function recordArtist(acc: RawMetaAccumulator, rawArtist: string): void {
+  acc.rawArtists.push(rawArtist);
+  acc.artists.push(...splitArtistNames(rawArtist));
+}
+
 function parsePositionNumber(raw: string): number | undefined {
   const match = raw.trim().match(/^(\d{1,3})(?:\s*\/\s*(\d{1,3}))?$/);
   if (!match) return undefined;
@@ -151,8 +156,7 @@ function parseVorbisCommentBlock(buf: Buffer, acc: RawMetaAccumulator): void {
 
     if (key === 'TITLE' && !acc.title) acc.title = val;
     else if (key === 'ARTIST') {
-      acc.rawArtists.push(val);
-      acc.artists.push(...splitArtistNames(val));
+      recordArtist(acc, val);
     }
     else if (key === 'ALBUMARTIST' || key === 'ALBUM ARTIST') acc.albumArtist ??= val;
     else if (key === 'TRACKNUMBER' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
@@ -244,8 +248,7 @@ function parseId3v2(buf: Buffer, acc: RawMetaAccumulator): void {
       if (!val) continue;
       if (frameId === 'TT2' && !acc.title) acc.title = val;
       else if (frameId === 'TP1') {
-        acc.rawArtists.push(val);
-        acc.artists.push(...splitArtistNames(val));
+        recordArtist(acc, val);
       }
       else if (frameId === 'TP2') acc.albumArtist ??= val;
       else if (frameId === 'TRK' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
@@ -267,8 +270,7 @@ function parseId3v2(buf: Buffer, acc: RawMetaAccumulator): void {
         if (!val) continue;
         if (frameId === 'TIT2' && !acc.title) acc.title = val;
         else if (frameId === 'TPE1') {
-          acc.rawArtists.push(val);
-          acc.artists.push(...splitArtistNames(val));
+          recordArtist(acc, val);
         }
         else if (frameId === 'TPE2') acc.albumArtist ??= val;
         else if (frameId === 'TRCK' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
@@ -295,8 +297,7 @@ function parseId3v1Tail(tail: Buffer, acc: RawMetaAccumulator): void {
   const year = extractYear(tail.subarray(93, 97).toString('latin1'));
   if (title && !acc.title) acc.title = title;
   if (artist && acc.artists.length === 0) {
-    acc.rawArtists.push(artist);
-    acc.artists.push(...splitArtistNames(artist));
+    recordArtist(acc, artist);
   }
   if (album && !acc.album) acc.album = album;
   if (year && !acc.year) acc.year = year;
@@ -398,8 +399,7 @@ function parseMp4Atoms(
       if (valueText) {
         if (type === '\u00a9nam' && !acc.title) acc.title = valueText;
         else if (type === '\u00a9ART') {
-          acc.rawArtists.push(valueText);
-          acc.artists.push(...splitArtistNames(valueText));
+          recordArtist(acc, valueText);
         }
         else if (type === 'aART') acc.albumArtist ??= valueText;
         else if (type === '\u00a9alb' && !acc.album) acc.album = valueText;
@@ -468,8 +468,7 @@ function parseWav(buf: Buffer, acc: RawMetaAccumulator): void {
         const val = cleanTagString(buf.subarray(infoOff, infoOff + valSize).toString('utf8'));
         if (key === 'INAM' && val && !acc.title) acc.title = val;
         else if (key === 'IART' && val) {
-          acc.rawArtists.push(val);
-          acc.artists.push(...splitArtistNames(val));
+          recordArtist(acc, val);
         }
         else if (key === 'IPRD' && val && !acc.album) acc.album = val;
         else if (key === 'ICRD' && val && !acc.year) acc.year = extractYear(val) ?? undefined;

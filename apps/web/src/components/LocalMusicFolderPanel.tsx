@@ -741,7 +741,6 @@ export function LocalMusicFolderPanel({
 
       {canBrowseLocalFiles && browseFilesFolder && (
         <LocalFolderBrowserModal
-          key={browseFilesFolder.id}
           folder={browseFilesFolder}
           onClose={() => setBrowseFilesFolder(null)}
         />

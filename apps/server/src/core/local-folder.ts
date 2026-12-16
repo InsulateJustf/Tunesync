@@ -75,7 +75,7 @@ const LOCAL_FOLDER_DIRECTORY_NOT_FOUND = 'Local folder directory was not found';
 export const LOCAL_FOLDER_DIRECTORY_READ_FAILED = 'Could not read local directory';
 export const LOCAL_RELEASE_SELECTION_CHANGED = 'Local release selection changed. Identify the directory again.';
 
-function normalizeReleaseGroupValue(value: string): string {
+function normalizeLocalTagValue(value: string): string {
   return value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
@@ -1134,26 +1134,26 @@ export class LocalMusicFolderService {
     };
   }
 
-  private async collectDirectoryReleaseGroups(folderId: string, relativePath: string): Promise<{
+  private async collectCurrentLayerTagGroups(folderId: string, relativePath: string): Promise<{
     groups: LocalFolderReleaseGroupDto[];
     unidentifiedAudioCount: number;
     untaggedArtistAlbums: string[];
   }> {
     const directory = await this.resolveBrowsableDirectory(folderId, relativePath);
-    let sourceDirectory: fs.Dir;
+    let directoryHandle: fs.Dir;
     try {
-      sourceDirectory = await fs.promises.opendir(directory.absolutePath);
+      directoryHandle = await fs.promises.opendir(directory.absolutePath);
     } catch (error) {
       throw mapBrowsableFilesystemError(error);
     }
 
-    const membersByGroup = new Map<string, { albumKey: string; artistKey: string; members: { fileName: string; album: string; artist: string }[] }>();
+    const membersByLocalTagGroup = new Map<string, { albumKey: string; artistKey: string; members: { fileName: string; album: string; artist: string }[] }>();
     const untaggedArtistAlbums = new Set<string>();
     let unidentifiedAudioCount = 0;
     let visitedEntries = 0;
 
     try {
-      for await (const entry of sourceDirectory) {
+      for await (const entry of directoryHandle) {
         visitedEntries += 1;
         if (visitedEntries % 25 === 0) await setImmediate();
         if (
@@ -1170,20 +1170,20 @@ export class LocalMusicFolderService {
           continue;
         }
 
-        const albumKey = normalizeReleaseGroupValue(album);
-        const artistKey = normalizeReleaseGroupValue(artist);
+        const albumKey = normalizeLocalTagValue(album);
+        const artistKey = normalizeLocalTagValue(artist);
         const groupKey = crypto.createHash('sha256')
           .update(JSON.stringify([albumKey, artistKey]))
           .digest('hex');
-        const group = membersByGroup.get(groupKey) ?? { albumKey, artistKey, members: [] };
+        const group = membersByLocalTagGroup.get(groupKey) ?? { albumKey, artistKey, members: [] };
         group.members.push({ fileName: entry.name, album, artist });
-        membersByGroup.set(groupKey, group);
+        membersByLocalTagGroup.set(groupKey, group);
       }
     } catch (error) {
       throw mapBrowsableFilesystemError(error);
     }
 
-    const groups: LocalFolderReleaseGroupDto[] = [...membersByGroup.entries()].map(([groupKey, group]) => {
+    const groups: LocalFolderReleaseGroupDto[] = [...membersByLocalTagGroup.entries()].map(([groupKey, group]) => {
       group.members.sort((left, right) => compareUtf16CodePoints(left.fileName, right.fileName));
       const first = group.members[0]!;
       const snapshot = crypto.createHash('sha256')
@@ -1214,26 +1214,26 @@ export class LocalMusicFolderService {
     folderId: string,
     input: LocalFolderIdentifyReleaseInput,
   ): Promise<LocalFolderReleaseIdentificationDto> {
-    const collected = await this.collectDirectoryReleaseGroups(folderId, input.relativePath);
-    const selectedGroup = input.groupKey
+    const collected = await this.collectCurrentLayerTagGroups(folderId, input.relativePath);
+    const selectedLocalTagGroup = input.groupKey
       ? collected.groups.find((group) => group.groupKey === input.groupKey)
       : collected.groups.length === 1
         ? collected.groups[0]
         : undefined;
-    if (input.groupKey && !selectedGroup) {
+    if (input.groupKey && !selectedLocalTagGroup) {
       throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
     }
 
     const identification: LocalFolderReleaseIdentificationDto = {
       ...collected,
-      groupKey: selectedGroup?.groupKey ?? null,
+      groupKey: selectedLocalTagGroup?.groupKey ?? null,
       lookupStatus: 'NOT_REQUESTED',
       candidates: [],
       nextOffset: null,
     };
-    if (!selectedGroup) return identification;
+    if (!selectedLocalTagGroup) return identification;
 
-    const lookup = await lookupMusicBrainzReleases(selectedGroup.album, selectedGroup.artist);
+    const lookup = await lookupMusicBrainzReleases(selectedLocalTagGroup.album, selectedLocalTagGroup.artist);
     return { ...identification, ...lookup };
   }
 

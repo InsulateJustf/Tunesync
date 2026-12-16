@@ -530,7 +530,7 @@ describe('Local Music Folder filesystem browser', () => {
       .toMatchObject({ total: 0, tracks: [] });
   });
 
-  it('keeps the local release group for empty and unavailable MusicBrainz results', async () => {
+  it('keeps the local album tag group for empty and unavailable MusicBrainz results', async () => {
     let statusCode = 200;
     let body: unknown = { releases: [], count: 0, offset: 0 };
     await startMusicBrainzStub(() => ({ statusCode, body }));

@@ -59,7 +59,7 @@ Permanent deletion of files that are already isolated inside a Quarantine batch.
 _Avoid_: Delete, remove, clean
 
 **Organize**:
-Rearranging local audio files and their Sidecars into paths derived from read-only embedded tags, either within their current Local Music Folder (`In-Place`) or into a designated root (`Consolidate`). A confirmed Release Edition may supply the album name, album artist, and year for the destination path.
+Rearranging local audio files and their Sidecars into paths derived from read-only embedded tags, either within their current Local Music Folder (`In-Place`) or into a designated root (`Consolidate`).
 _Avoid_: Sync, migrate, tag edit
 
 **Consolidate**:
