@@ -166,7 +166,7 @@ export function LocalFolderReleaseIdentificationPane({
         return;
       }
       if (result.lookupStatus === 'NO_MATCH') {
-        setReleaseIdentification((previous) => previous ? { ...previous, nextOffset: null } : previous);
+        setReleaseIdentification((previous) => previous ? { ...previous, nextOffset: result.nextOffset } : previous);
         return;
       }
 

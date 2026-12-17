@@ -795,12 +795,12 @@ describe('Local Music Folder filesystem browser', () => {
     },
   );
 
-  it('returns a continuation offset when all first-page release candidates are invalid', async () => {
+  it('returns a continuation offset through consecutive pages of invalid release candidates', async () => {
     await startMusicBrainzStub((url) => ({ body: {
-      count: 2,
-      releases: url.searchParams.get('offset') === '0'
-        ? [{ id: 'invalid' }]
-        : [{ id: '123e4567-e89b-42d3-a456-426614174000', title: 'Later release', 'artist-credit': [{ name: 'Artist' }] }],
+      count: 3,
+      releases: url.searchParams.get('offset') === '2'
+        ? [{ id: '123e4567-e89b-42d3-a456-426614174000', title: 'Later release', 'artist-credit': [{ name: 'Artist' }] }]
+        : [{ id: 'invalid' }],
     } }));
     const { bundle, root, folder } = await createFixture();
     fs.writeFileSync(path.join(root, 'song.flac'), buildFlac({ ARTIST: 'Artist', ALBUM: 'Album' }));
@@ -811,7 +811,10 @@ describe('Local Music Folder filesystem browser', () => {
     const { groupKey, snapshot } = firstPage.json().groups[0];
     const secondPage = await bundle.app.inject({ method: 'POST', url, payload: { groupKey, snapshot, offset: 1 } });
     expect(secondPage.statusCode).toBe(200);
-    expect(secondPage.json()).toMatchObject({
+    expect(secondPage.json()).toMatchObject({ lookupStatus: 'NO_MATCH', candidates: [], nextOffset: 2 });
+    const lastPage = await bundle.app.inject({ method: 'POST', url, payload: { groupKey, snapshot, offset: 2 } });
+    expect(lastPage.statusCode).toBe(200);
+    expect(lastPage.json()).toMatchObject({
       lookupStatus: 'MATCHES', candidates: [{ title: 'Later release' }], nextOffset: null,
     });
   });
