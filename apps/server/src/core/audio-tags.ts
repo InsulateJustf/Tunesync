@@ -102,6 +102,7 @@ function readSynchsafeInt(buf: Buffer, offset: number): number {
 interface RawMetaAccumulator {
   title?: string;
   artists: string[];
+  rawArtists: string[];
   albumArtist?: string;
   album?: string;
   year?: string;
@@ -114,6 +115,11 @@ interface RawMetaAccumulator {
   discNumber?: number;
   codecLossless?: boolean;
   codecFormat?: string;
+}
+
+function recordArtist(acc: RawMetaAccumulator, rawArtist: string): void {
+  acc.rawArtists.push(rawArtist);
+  acc.artists.push(...splitArtistNames(rawArtist));
 }
 
 function parsePositionNumber(raw: string): number | undefined {
@@ -149,7 +155,9 @@ function parseVorbisCommentBlock(buf: Buffer, acc: RawMetaAccumulator): void {
     if (!val) continue;
 
     if (key === 'TITLE' && !acc.title) acc.title = val;
-    else if (key === 'ARTIST') acc.artists.push(...splitArtistNames(val));
+    else if (key === 'ARTIST') {
+      recordArtist(acc, val);
+    }
     else if (key === 'ALBUMARTIST' || key === 'ALBUM ARTIST') acc.albumArtist ??= val;
     else if (key === 'TRACKNUMBER' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
     else if (key === 'DISCNUMBER' && acc.discNumber === undefined) acc.discNumber = parsePositionNumber(val);
@@ -239,7 +247,9 @@ function parseId3v2(buf: Buffer, acc: RawMetaAccumulator): void {
       const val = body.length > 1 ? decodeId3Text(body[0]!, body.subarray(1)) : '';
       if (!val) continue;
       if (frameId === 'TT2' && !acc.title) acc.title = val;
-      else if (frameId === 'TP1') acc.artists.push(...splitArtistNames(val));
+      else if (frameId === 'TP1') {
+        recordArtist(acc, val);
+      }
       else if (frameId === 'TP2') acc.albumArtist ??= val;
       else if (frameId === 'TRK' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
       else if (frameId === 'TPA' && acc.discNumber === undefined) acc.discNumber = parsePositionNumber(val);
@@ -259,7 +269,9 @@ function parseId3v2(buf: Buffer, acc: RawMetaAccumulator): void {
         const val = decodeId3Text(body[0]!, body.subarray(1));
         if (!val) continue;
         if (frameId === 'TIT2' && !acc.title) acc.title = val;
-        else if (frameId === 'TPE1') acc.artists.push(...splitArtistNames(val));
+        else if (frameId === 'TPE1') {
+          recordArtist(acc, val);
+        }
         else if (frameId === 'TPE2') acc.albumArtist ??= val;
         else if (frameId === 'TRCK' && acc.trackNumber === undefined) acc.trackNumber = parsePositionNumber(val);
         else if (frameId === 'TPOS' && acc.discNumber === undefined) acc.discNumber = parsePositionNumber(val);
@@ -284,7 +296,9 @@ function parseId3v1Tail(tail: Buffer, acc: RawMetaAccumulator): void {
   const album = cleanTagString(tail.subarray(63, 93).toString('latin1'));
   const year = extractYear(tail.subarray(93, 97).toString('latin1'));
   if (title && !acc.title) acc.title = title;
-  if (artist && acc.artists.length === 0) acc.artists.push(...splitArtistNames(artist));
+  if (artist && acc.artists.length === 0) {
+    recordArtist(acc, artist);
+  }
   if (album && !acc.album) acc.album = album;
   if (year && !acc.year) acc.year = year;
 }
@@ -384,7 +398,9 @@ function parseMp4Atoms(
       }
       if (valueText) {
         if (type === '\u00a9nam' && !acc.title) acc.title = valueText;
-        else if (type === '\u00a9ART') acc.artists.push(...splitArtistNames(valueText));
+        else if (type === '\u00a9ART') {
+          recordArtist(acc, valueText);
+        }
         else if (type === 'aART') acc.albumArtist ??= valueText;
         else if (type === '\u00a9alb' && !acc.album) acc.album = valueText;
         else if (type === '\u00a9day' && !acc.year) acc.year = extractYear(valueText) ?? undefined;
@@ -451,7 +467,9 @@ function parseWav(buf: Buffer, acc: RawMetaAccumulator): void {
         if (infoOff + valSize > chunkEnd) break;
         const val = cleanTagString(buf.subarray(infoOff, infoOff + valSize).toString('utf8'));
         if (key === 'INAM' && val && !acc.title) acc.title = val;
-        else if (key === 'IART' && val) acc.artists.push(...splitArtistNames(val));
+        else if (key === 'IART' && val) {
+          recordArtist(acc, val);
+        }
         else if (key === 'IPRD' && val && !acc.album) acc.album = val;
         else if (key === 'ICRD' && val && !acc.year) acc.year = extractYear(val) ?? undefined;
         infoOff += valSize + (valSize % 2);
@@ -500,19 +518,37 @@ function inferFromRelativePath(relativePath: string): {
   return { title, artists, album };
 }
 
-export function readAudioFileTags(absolutePath: string, relativePath: string): ParsedAudioTags {
-  const ext = path.extname(absolutePath).toLowerCase();
-  const stat = fs.statSync(absolutePath);
-  const fileSizeBytes = stat.size;
+function assertAudioFileSnapshot(fd: number, expected: fs.BigIntStats): void {
+  const opened = fs.fstatSync(fd, { bigint: true });
+  if (!opened.isFile() || opened.dev !== expected.dev || opened.ino !== expected.ino ||
+    opened.size !== expected.size || opened.mtimeNs !== expected.mtimeNs || opened.ctimeNs !== expected.ctimeNs) {
+    throw Object.assign(new Error('Audio file changed while reading tags'), { code: 'ESTALE' });
+  }
+}
 
-  const acc: RawMetaAccumulator = { artists: [] };
+function readTagBytes(fd: number, length: number, position: number): Buffer {
+  const buffer = Buffer.allocUnsafe(length);
+  const bytesRead = fs.readSync(fd, buffer, 0, length, position);
+  return bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
+}
+
+function readRawAudioTags(absolutePath: string, expectedFile?: fs.BigIntStats): {
+  ext: string;
+  acc: RawMetaAccumulator;
+  readFailed: boolean;
+} {
+  const ext = path.extname(absolutePath).toLowerCase();
+  const fileSizeBytes = expectedFile ? Number(expectedFile.size) : fs.statSync(absolutePath).size;
+  const acc: RawMetaAccumulator = { artists: [], rawArtists: [] };
+  let readFailed = false;
 
   let fd: number | null = null;
   try {
-    fd = fs.openSync(absolutePath, 'r');
-    const readLen = Math.min(fileSizeBytes, HEADER_READ_BYTES);
-    const headBuf = Buffer.allocUnsafe(readLen);
-    fs.readSync(fd, headBuf, 0, readLen, 0);
+    fd = fs.openSync(absolutePath, expectedFile
+      ? fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+      : 'r');
+    if (expectedFile) assertAudioFileSnapshot(fd, expectedFile);
+    const headBuf = readTagBytes(fd, Math.min(fileSizeBytes, HEADER_READ_BYTES), 0);
 
     if (ext === '.flac') {
       parseFlac(headBuf, fileSizeBytes, acc);
@@ -521,35 +557,28 @@ export function readAudioFileTags(absolutePath: string, relativePath: string): P
       acc.codecLossless = false;
       parseId3v2(headBuf, acc);
       if ((!acc.title || acc.artists.length === 0) && fileSizeBytes >= 128) {
-        const tail = Buffer.allocUnsafe(128);
-        fs.readSync(fd, tail, 0, 128, fileSizeBytes - 128);
-        parseId3v1Tail(tail, acc);
+        parseId3v1Tail(readTagBytes(fd, 128, fileSizeBytes - 128), acc);
       }
     } else if (ext === '.m4a' || ext === '.alac' || ext === '.aac') {
       parseMp4Atoms(headBuf, 0, headBuf.length, acc);
-      // Some M4A files place moov at the end of the file (non-faststart)
       if (!acc.title && fileSizeBytes > HEADER_READ_BYTES) {
         const tailSize = Math.min(fileSizeBytes, HEADER_READ_BYTES);
-        const tailBuf = Buffer.allocUnsafe(tailSize);
-        fs.readSync(fd, tailBuf, 0, tailSize, fileSizeBytes - tailSize);
+        const tailBuf = readTagBytes(fd, tailSize, fileSizeBytes - tailSize);
         const moovIdx = tailBuf.indexOf(Buffer.from('moov', 'ascii'));
-        if (moovIdx >= 4) {
-          parseMp4Atoms(tailBuf, moovIdx - 4, tailBuf.length, acc);
-        }
+        if (moovIdx >= 4) parseMp4Atoms(tailBuf, moovIdx - 4, tailBuf.length, acc);
       }
     } else if (ext === '.ogg' || ext === '.opus') {
       parseOgg(headBuf, acc);
     } else if (ext === '.wav') {
       parseWav(headBuf, acc);
     } else {
-      // Try ID3v2 fallback for AIFF / DSF / etc.
       const id3Idx = headBuf.indexOf(Buffer.from('ID3', 'ascii'));
-      if (id3Idx >= 0) {
-        parseId3v2(headBuf.subarray(id3Idx), acc);
-      }
+      if (id3Idx >= 0) parseId3v2(headBuf.subarray(id3Idx), acc);
     }
-  } catch {
-    // Graceful fallback to filename/folder heuristics
+    if (expectedFile) assertAudioFileSnapshot(fd, expectedFile);
+  } catch (error) {
+    if (expectedFile) throw error;
+    readFailed = true;
   } finally {
     if (fd !== null) {
       try {
@@ -560,6 +589,42 @@ export function readAudioFileTags(absolutePath: string, relativePath: string): P
     }
   }
 
+  return { ext, acc, readFailed };
+}
+
+export function readEmbeddedReleaseTags(absolutePath: string): { album: string | null; artist: string | null } {
+  try {
+    const file = fs.lstatSync(absolutePath, { bigint: true });
+    if (!file.isFile()) return { album: null, artist: null };
+    const { acc, readFailed } = readRawAudioTags(absolutePath, file);
+    if (readFailed) return { album: null, artist: null };
+
+    const album = acc.album?.trim() || null;
+    let artist: string | null = null;
+    if (acc.albumArtist !== undefined) {
+      artist = acc.albumArtist.trim() || null;
+    } else {
+      const seen = new Set<string>();
+      const rawArtists: string[] = [];
+      for (const rawArtist of acc.rawArtists) {
+        const value = rawArtist.trim();
+        const key = value.toLowerCase();
+        if (value && key !== 'unknown artist' && !seen.has(key)) {
+          seen.add(key);
+          rawArtists.push(value);
+        }
+      }
+      artist = rawArtists.length > 0 ? rawArtists.join(' & ') : null;
+    }
+    if (artist?.toLowerCase() === 'unknown artist') artist = null;
+    return { album, artist };
+  } catch {
+    return { album: null, artist: null };
+  }
+}
+
+export function readAudioFileTags(absolutePath: string, relativePath: string, expectedFile?: fs.BigIntStats): ParsedAudioTags {
+  const { ext, acc } = readRawAudioTags(absolutePath, expectedFile);
   const fallback = inferFromRelativePath(relativePath);
   const dedupArtists: string[] = [];
   const seenArtists = new Set<string>();

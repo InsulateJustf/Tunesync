@@ -1722,12 +1722,24 @@ export const LocalFolderDedupQuarantineSchema = z.object({
 });
 export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQuarantineSchema>;
 
+export const LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT = 100_000;
+
+const LocalFolderDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+export const LocalFolderOrganizeReleaseOverrideSchema = z.object({
+  mbid: z.string().uuid(),
+  title: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
+  artist: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
+  year: z.string().regex(/^\d{4}$/).nullable(),
+});
+export type LocalFolderOrganizeReleaseOverride = z.infer<typeof LocalFolderOrganizeReleaseOverrideSchema>;
+
 const LocalFolderOrganizeBaseSchema = z.object({
   folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
     (folderIds) => new Set(folderIds).size === folderIds.length,
     'Local Music Folders must be unique',
   ),
-  trackIds: z.array(z.string().trim().min(1)).min(1).max(100_000).refine(
+  trackIds: z.array(z.string().trim().min(1)).min(1).max(LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT).refine(
     (trackIds) => new Set(trackIds).size === trackIds.length,
     'Tracks must be unique',
   ).optional(),
@@ -1737,9 +1749,10 @@ const LocalFolderOrganizeBaseSchema = z.object({
   template: z.string().trim().min(1).max(2000).default('<AlbumArtist>/<Album>/<Track> - <Title>'),
   conflictPolicy: z.enum(['SKIP', 'APPEND_SUFFIX']).default('SKIP'),
   skipMissingCoreTags: z.boolean().default(true),
+  releaseOverride: LocalFolderOrganizeReleaseOverrideSchema.optional(),
 });
 
-function refineOrganizeLocation(
+function refineOrganizeInput(
   input: z.infer<typeof LocalFolderOrganizeBaseSchema>,
   ctx: z.RefinementCtx,
 ): void {
@@ -1757,9 +1770,16 @@ function refineOrganizeLocation(
       message: 'IN_PLACE organization only supports MOVE transfer mode',
     });
   }
+  if (input.releaseOverride && (input.folderIds.length !== 1 || !input.trackIds?.length)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['releaseOverride'],
+      message: 'A release override requires one Local Music Folder and a non-empty track selection',
+    });
+  }
 }
 
-export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeLocation);
+export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeInput);
 export type LocalFolderOrganizePreviewInput = z.infer<typeof LocalFolderOrganizePreviewSchema>;
 
 export const LocalFolderOrganizeExecuteItemSchema = z.object({
@@ -1770,16 +1790,45 @@ export const LocalFolderOrganizeExecuteItemSchema = z.object({
 });
 export type LocalFolderOrganizeExecuteItemInput = z.infer<typeof LocalFolderOrganizeExecuteItemSchema>;
 
-export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeBaseSchema.extend({
-  items: z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(100_000).refine(
-    (items) => new Set(items.map((item) => item.trackId)).size === items.length,
-    'Tracks must be unique',
-  ),
+const LocalFolderOrganizeExecuteItemsSchema = z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT).refine(
+  (items) => new Set(items.map((item) => item.trackId)).size === items.length,
+  'Tracks must be unique',
+);
+
+const LocalFolderOrganizeExecuteOptionsSchema = LocalFolderOrganizeBaseSchema.extend({
   includeSidecars: z.boolean().default(true),
   cleanupEmptyDirs: z.boolean().default(false),
   registerTargetFolderIfMissing: z.boolean().default(true),
-}).superRefine(refineOrganizeLocation);
+});
+
+export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeExecuteOptionsSchema.extend({
+  items: LocalFolderOrganizeExecuteItemsSchema,
+}).superRefine(refineOrganizeInput);
 export type LocalFolderOrganizeExecuteInput = z.infer<typeof LocalFolderOrganizeExecuteSchema>;
+
+const LocalFolderOrganizeExecuteRequestBodySchema = LocalFolderOrganizeExecuteOptionsSchema.extend({
+  items: LocalFolderOrganizeExecuteItemsSchema.optional(),
+  readyItemsFingerprint: LocalFolderDigestSchema.optional(),
+}).superRefine((input, context) => {
+  refineOrganizeInput(input, context);
+  if ((input.items === undefined) === (input.readyItemsFingerprint === undefined)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Provide either explicit organize items or a ready-items fingerprint',
+    });
+  }
+});
+
+export const LocalFolderOrganizeExecuteRequestSchema = LocalFolderOrganizeExecuteRequestBodySchema.transform(
+  ({ items, readyItemsFingerprint, ...options }) => items !== undefined
+    ? { ...options, items }
+    : { ...options, readyItemsFingerprint: readyItemsFingerprint! },
+);
+export type LocalFolderOrganizeExecuteRequestInput = z.infer<typeof LocalFolderOrganizeExecuteRequestSchema>;
+export type LocalFolderOrganizeCompactExecuteInput = Extract<
+  LocalFolderOrganizeExecuteRequestInput,
+  { readyItemsFingerprint: string }
+>;
 
 export const LocalFileOperationItemSelectionSchema = z.object({
   itemIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
@@ -1798,6 +1847,34 @@ export const LocalFileOperationListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional().default(50),
 });
 export type LocalFileOperationListQuery = z.infer<typeof LocalFileOperationListQuerySchema>;
+
+export const LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE = 100;
+
+export const LocalFolderDirectoryPathSchema = z.object({
+  relativePath: z.string().max(4000).refine((value) => !value.includes(String.fromCharCode(0))).default(''),
+});
+
+export const LocalFolderDirectoryEntriesQuerySchema = LocalFolderDirectoryPathSchema.extend({
+  page: z.coerce.number().int().min(1).optional().default(1),
+});
+export type LocalFolderDirectoryEntriesQuery = z.infer<typeof LocalFolderDirectoryEntriesQuerySchema>;
+
+export const LocalFolderIdentifyReleaseSchema = LocalFolderDirectoryPathSchema.extend({
+  groupKey: LocalFolderDigestSchema.optional(),
+  snapshot: LocalFolderDigestSchema.optional(),
+  offset: z.number().int().nonnegative().safe().default(0),
+}).superRefine((input, context) => {
+  if ((input.offset > 0 || input.snapshot !== undefined) && !input.groupKey) {
+    context.addIssue({ code: 'custom', path: ['groupKey'], message: 'Required for release pagination' });
+  }
+});
+export type LocalFolderIdentifyReleaseInput = z.infer<typeof LocalFolderIdentifyReleaseSchema>;
+
+export const LocalFolderReleaseOrganizeSelectionSchema = LocalFolderDirectoryPathSchema.extend({
+  groupKey: LocalFolderDigestSchema,
+  snapshot: LocalFolderDigestSchema,
+});
+export type LocalFolderReleaseOrganizeSelectionInput = z.infer<typeof LocalFolderReleaseOrganizeSelectionSchema>;
 
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),

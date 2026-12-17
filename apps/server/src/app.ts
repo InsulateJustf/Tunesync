@@ -48,6 +48,8 @@ import { DEFAULT_ADMIN_USER, runWithUserContext } from './core/user-context.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+const LOCAL_FOLDER_ENTRIES_PATH = /^\/api\/local-folders\/[^/]+\/entries(?:\/(?:identify-release|organize-selection))?$/;
+
 const PUBLIC_API_PATHS = new Set([
   '/api/health',
   '/api/system/version',
@@ -166,15 +168,31 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
   });
   app.server.headersTimeout = 66_000;
 
+  app.addHook('onRequest', (req, reply, done) => {
+    const pathname = req.url.split('?')[0] ?? req.url;
+    if (
+      req.method === 'OPTIONS' &&
+      LOCAL_FOLDER_ENTRIES_PATH.test(pathname) &&
+      authManager.isMultiUserEnabled()
+    ) {
+      const authUser = authManager.resolveRequestUser(req.headers.cookie);
+      if (authUser && authUser.role !== 'admin') {
+        void reply.code(403).send({ error: '仅管理员可执行此操作', code: 'ADMIN_REQUIRED' });
+        return;
+      }
+    }
+    done();
+  });
+
   await app.register(cors, { origin: true, credentials: true });
 
   // Global password protection + multi-user space context gate for all /api/* endpoints
   app.addHook('onRequest', (req, reply, done) => {
+    const pathname = req.url.split('?')[0] ?? req.url;
     if (req.method === 'OPTIONS') {
       done();
       return;
     }
-    const pathname = req.url.split('?')[0] ?? req.url;
     if (!pathname.startsWith('/api/') || PUBLIC_API_PATHS.has(pathname)) {
       done();
       return;
@@ -226,6 +244,7 @@ export async function buildServer(options: ServerOptions = {}): Promise<ServerBu
         (pathname === '/api/local-folders/priority' && req.method === 'PUT') ||
         (pathname === '/api/local-folders/dedup/quarantine' && req.method === 'POST') ||
         (pathname === '/api/local-folders/organize/execute' && req.method === 'POST') ||
+        LOCAL_FOLDER_ENTRIES_PATH.test(pathname) ||
         (pathname.startsWith('/api/local-folders/operations/') && req.method === 'POST' &&
           (pathname.endsWith('/restore') || pathname.endsWith('/purge')));
       if (isAdminOnly) {

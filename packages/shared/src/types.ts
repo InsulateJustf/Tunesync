@@ -24,6 +24,7 @@ import type {
   VersionPolicy,
   VersionPriorityType,
   VideoMatchOptions,
+  LocalFolderOrganizeReleaseOverride,
 } from './schemas.js';
 
 export interface PlatformAccountDto {
@@ -1322,6 +1323,58 @@ export interface LocalMusicFolderSettingsDto {
   quarantineDir: string | null;
 }
 
+export type LocalFolderDirectoryEntryKind = 'DIRECTORY' | 'FILE' | 'SYMLINK' | 'OTHER';
+
+export interface LocalFolderDirectoryEntryDto {
+  name: string;
+  kind: LocalFolderDirectoryEntryKind;
+}
+
+export interface LocalFolderDirectoryEntriesDto {
+  relativePath: string;
+  entries: LocalFolderDirectoryEntryDto[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface LocalFolderReleaseGroupDto {
+  groupKey: string;
+  snapshot: string;
+  album: string;
+  artist: string;
+  fileCount: number;
+}
+
+export type LocalFolderReleaseType = 'ALBUM' | 'EP' | 'SINGLE' | 'OTHER' | 'UNKNOWN';
+
+export interface LocalFolderReleaseCandidateDto {
+  mbid: string;
+  title: string;
+  artist: string;
+  date: string | null;
+  country: string | null;
+  formats: string[];
+  trackCount: number | null;
+  disambiguation: string | null;
+  type: LocalFolderReleaseType;
+}
+
+export interface LocalFolderReleaseIdentificationDto {
+  groups: LocalFolderReleaseGroupDto[];
+  unidentifiedAudioCount: number;
+  untaggedArtistAlbums: string[];
+  groupKey: string | null;
+  lookupStatus: 'NOT_REQUESTED' | 'MATCHES' | 'NO_MATCH' | 'UNAVAILABLE';
+  candidates: LocalFolderReleaseCandidateDto[];
+  nextOffset: number | null;
+}
+
+export interface LocalFolderReleaseOrganizeSelectionDto {
+  folderIds: string[];
+  trackIds: string[];
+}
+
 export interface LocalMusicFolderDto {
   id: string;
   name: string;
@@ -1515,6 +1568,13 @@ export type LocalFolderOrganizePreviewStatus =
   | 'UNCHANGED'
   | 'UNSUPPORTED_HARDLINK';
 
+export interface LocalFolderOrganizeHandoff {
+  folderIds: string[];
+  trackIds: string[];
+  source?: 'release';
+  releaseOverride?: LocalFolderOrganizeReleaseOverride;
+}
+
 export interface LocalFolderOrganizePreviewItemDto {
   trackId: string;
   folderId: string;
@@ -1534,6 +1594,7 @@ export interface LocalFolderOrganizePreviewResultDto {
   targetRootPath: string | null;
   targetFolderRegistered: boolean;
   items: LocalFolderOrganizePreviewItemDto[];
+  readyItemsFingerprint: string;
   warnings: string[];
 }
 

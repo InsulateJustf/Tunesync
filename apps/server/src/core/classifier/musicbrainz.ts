@@ -1,5 +1,7 @@
+import { z } from 'zod';
 import type {
   CanonicalTrack,
+  LocalFolderReleaseCandidateDto,
   MusicBrainzTestResultDto,
   TrackVersionType,
 } from '@tunesync/shared';
@@ -120,6 +122,17 @@ interface MbRecording {
 
 interface MbSearchResponse {
   recordings?: MbRecording[];
+}
+
+const MusicBrainzReleaseSearchResponseSchema = z.object({
+  releases: z.array(z.record(z.unknown())),
+  count: z.number().int().nonnegative().safe(),
+});
+
+export interface MusicBrainzReleaseLookup {
+  lookupStatus: 'MATCHES' | 'NO_MATCH' | 'UNAVAILABLE';
+  candidates: LocalFolderReleaseCandidateDto[];
+  nextOffset: number | null;
 }
 
 function extractRecordingArtists(rec: MbRecording): string[] {
@@ -277,6 +290,112 @@ async function fetchMusicBrainzJson<T>(pathAndQuery: string): Promise<{ ok: bool
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function lookupMusicBrainzReleases(
+  album: string,
+  artist: string,
+  offset = 0,
+): Promise<MusicBrainzReleaseLookup> {
+  const escapedAlbum = escapeLucenePhrase(album);
+  const escapedArtist = escapeLucenePhrase(artist);
+  if (!escapedAlbum || !escapedArtist) {
+    return { lookupStatus: 'NO_MATCH', candidates: [], nextOffset: null };
+  }
+
+  const query = `release:"${escapedAlbum}" AND artist:"${escapedArtist}"`;
+  const params = new URLSearchParams({ query, fmt: 'json', limit: '25', offset: String(offset) });
+  const response = await fetchMusicBrainzJson<unknown>(`/release?${params.toString()}`);
+  if (!response.ok) {
+    return { lookupStatus: 'UNAVAILABLE', candidates: [], nextOffset: null };
+  }
+  const parsedResponse = MusicBrainzReleaseSearchResponseSchema.safeParse(response.data);
+  if (!parsedResponse.success) {
+    return { lookupStatus: 'UNAVAILABLE', candidates: [], nextOffset: null };
+  }
+
+  const releases = parsedResponse.data.releases;
+  const count = parsedResponse.data.count;
+  const candidates: LocalFolderReleaseCandidateDto[] = [];
+  const seenMbids = new Set<string>();
+  for (const release of releases) {
+    const rawMbid = typeof release.id === 'string' ? release.id.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(rawMbid)) continue;
+    if (seenMbids.has(rawMbid)) continue;
+
+    const title = typeof release.title === 'string' ? release.title.trim() : '';
+    const parsedCredits = z.array(z.record(z.unknown())).safeParse(release['artist-credit']);
+    const credits = parsedCredits.success ? parsedCredits.data : [];
+    const artistName = credits.map((credit) => {
+      let fallbackArtistName = '';
+      if (credit.artist !== null && typeof credit.artist === 'object' && !Array.isArray(credit.artist) && 'name' in credit.artist) {
+        fallbackArtistName = typeof credit.artist.name === 'string' ? credit.artist.name : '';
+      }
+      const creditName = typeof credit.name === 'string' && credit.name.trim()
+        ? credit.name
+        : fallbackArtistName;
+      const joinphrase = typeof credit.joinphrase === 'string' ? credit.joinphrase : '';
+      return `${creditName}${joinphrase}`;
+    }).join('').trim();
+    if (
+      !title || !artistName || title.length > 1000 || artistName.length > 1000 ||
+      title.includes('\u0000') || artistName.includes('\u0000')
+    ) continue;
+
+    const parsedMedia = z.array(z.record(z.unknown())).safeParse(release.media);
+    const media = parsedMedia.success ? parsedMedia.data : [];
+    const formats: string[] = [];
+    const seenFormats = new Set<string>();
+    for (const item of media) {
+      const format = item.format;
+      if (typeof format !== 'string') continue;
+      const normalizedFormat = format.trim();
+      if (normalizedFormat && !seenFormats.has(normalizedFormat)) {
+        seenFormats.add(normalizedFormat);
+        formats.push(normalizedFormat);
+      }
+    }
+
+    const parsedReleaseGroup = z.record(z.unknown()).safeParse(release['release-group']);
+    const primaryType = parsedReleaseGroup.success ? parsedReleaseGroup.data['primary-type'] : undefined;
+    const typeName = typeof primaryType === 'string' ? primaryType.trim().toLowerCase() : '';
+    const type: LocalFolderReleaseCandidateDto['type'] = typeName === 'album'
+      ? 'ALBUM'
+      : typeName === 'ep'
+        ? 'EP'
+        : typeName === 'single'
+          ? 'SINGLE'
+          : typeName
+            ? 'OTHER'
+            : 'UNKNOWN';
+    const rawTrackCount = release['track-count'];
+    const trackCount = typeof rawTrackCount === 'number' && Number.isSafeInteger(rawTrackCount) && rawTrackCount >= 0
+      ? rawTrackCount
+      : null;
+    const optionalText = (field: unknown): string | null =>
+      typeof field === 'string' && field.trim() ? field.trim() : null;
+
+    seenMbids.add(rawMbid);
+    candidates.push({
+      mbid: rawMbid,
+      title,
+      artist: artistName,
+      date: optionalText(release.date),
+      country: optionalText(release.country),
+      formats,
+      trackCount,
+      disambiguation: optionalText(release.disambiguation),
+      type,
+    });
+  }
+
+  return {
+    lookupStatus: candidates.length > 0 ? 'MATCHES' : 'NO_MATCH',
+    candidates,
+    nextOffset: releases.length > 0 && offset + releases.length < count
+      ? offset + releases.length
+      : null,
+  };
 }
 
 export async function lookupMusicBrainzRecording(track: {

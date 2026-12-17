@@ -1,19 +1,24 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   CreateLocalMusicFolderSchema,
   LocalFolderDedupScanSchema,
   LocalFolderDedupQuarantineSchema,
   LocalFolderOrganizePreviewSchema,
-  LocalFolderOrganizeExecuteSchema,
+  LocalFolderOrganizeExecuteRequestSchema,
   LocalFileOperationItemSelectionSchema,
   LocalFileOperationListQuerySchema,
   LocalFileOperationPurgeSchema,
+  LocalFolderDirectoryEntriesQuerySchema,
+  LocalFolderIdentifyReleaseSchema,
+  LocalFolderReleaseOrganizeSelectionSchema,
   LocalMusicFolderTracksQuerySchema,
   MatchPlaylistToLocalFolderSchema,
   ReorderLocalMusicFoldersSchema,
   UpdateLocalMusicFolderSettingsSchema,
 } from '@tunesync/shared';
 import {
+  LOCAL_FOLDER_DIRECTORY_READ_FAILED,
+  LOCAL_FOLDER_PATH_INVALID,
   LocalFolderError,
   type LocalMusicFolderService,
 } from '../core/local-folder.js';
@@ -21,6 +26,26 @@ import type { LocalFolderDedupService } from '../core/local-folder-dedup.js';
 import type { LocalFileOpsService } from '../core/local-file-ops.js';
 import type { LocalFolderOrganizeService } from '../core/local-folder-organize.js';
 import { runMaybeAsync } from '../core/async-jobs.js';
+
+const LOCAL_FOLDER_ORGANIZE_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
+
+function runDirectoryEntryMaybeAsync<T>(
+  req: FastifyRequest,
+  reply: FastifyReply,
+  label: string,
+  run: () => Promise<T>,
+): Promise<unknown> {
+  return runMaybeAsync(req, reply, label, async () => {
+    try {
+      return await run();
+    } catch (error) {
+      if (error instanceof LocalFolderError) throw error;
+      throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_READ_FAILED, 500);
+    }
+  }, {
+    getErrorStatusCode: (error) => (error instanceof LocalFolderError ? error.statusCode : 500),
+  });
+}
 
 export function registerLocalFolderRoutes(
   app: FastifyInstance,
@@ -91,19 +116,23 @@ export function registerLocalFolderRoutes(
     });
   });
 
-  app.post('/api/local-folders/organize/preview', async (req, reply) => {
-    const parsed = LocalFolderOrganizePreviewSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: 'Organize preview request is invalid', details: parsed.error.flatten() });
-    }
-    return runMaybeAsync(req, reply, 'local-folder-organize-preview', () =>
-      localFolderOrganizeService.preview(parsed.data), {
-      getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
-    });
-  });
+  app.post(
+    '/api/local-folders/organize/preview',
+    { bodyLimit: LOCAL_FOLDER_ORGANIZE_BODY_LIMIT_BYTES },
+    async (req, reply) => {
+      const parsed = LocalFolderOrganizePreviewSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: 'Organize preview request is invalid', details: parsed.error.flatten() });
+      }
+      return runMaybeAsync(req, reply, 'local-folder-organize-preview', () =>
+        localFolderOrganizeService.preview(parsed.data), {
+        getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
+      });
+    },
+  );
 
-  app.post('/api/local-folders/organize/execute', async (req, reply) => {
-    const parsed = LocalFolderOrganizeExecuteSchema.safeParse(req.body ?? {});
+  app.post('/api/local-folders/organize/execute', { bodyLimit: LOCAL_FOLDER_ORGANIZE_BODY_LIMIT_BYTES }, async (req, reply) => {
+    const parsed = LocalFolderOrganizeExecuteRequestSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       return reply.code(400).send({ error: 'Organize execution request is invalid', details: parsed.error.flatten() });
     }
@@ -193,6 +222,50 @@ export function registerLocalFolderRoutes(
     return runMaybeAsync(req, reply, `local-folder-scan:${id}`, () => localFolderService.scanFolder(id), {
       getErrorStatusCode: (err) => (err instanceof LocalFolderError ? err.statusCode : 500),
     });
+  });
+
+  app.get('/api/local-folders/:id/entries', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = LocalFolderDirectoryEntriesQuerySchema.safeParse(req.query ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
+    }
+    try {
+      return await localFolderService.listDirectoryEntries(id, parsed.data);
+    } catch (err) {
+      if (err instanceof LocalFolderError) {
+        return reply.code(err.statusCode).send({ error: err.message });
+      }
+      return reply.code(500).send({ error: LOCAL_FOLDER_DIRECTORY_READ_FAILED });
+    }
+  });
+
+  app.post('/api/local-folders/:id/entries/identify-release', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = LocalFolderIdentifyReleaseSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
+    }
+    return runDirectoryEntryMaybeAsync(
+      req,
+      reply,
+      `local-folder-release-identify:${id}`,
+      () => localFolderService.identifyDirectoryRelease(id, parsed.data),
+    );
+  });
+
+  app.post('/api/local-folders/:id/entries/organize-selection', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const parsed = LocalFolderReleaseOrganizeSelectionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
+    }
+    return runDirectoryEntryMaybeAsync(
+      req,
+      reply,
+      `local-folder-release-selection:${id}`,
+      () => localFolderService.prepareReleaseOrganizeSelection(id, parsed.data),
+    );
   });
 
   app.get('/api/local-folders/:id/tracks', async (req, reply) => {

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, FolderOpen, Play, RefreshCw } from 'lucide-react';
 import type {
   LocalFolderOrganizeConflictPolicy,
-  LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizeHandoff,
+  LocalFolderOrganizeCompactExecuteInput,
   LocalFolderOrganizeLocationMode,
   LocalFolderOrganizePreviewInput,
   LocalFolderOrganizePreviewResultDto,
@@ -12,6 +13,7 @@ import type {
 } from '@tunesync/shared';
 import { api } from '../api';
 import { localizeAlertMessage, useI18n, type TranslationKey } from '../lib/i18n';
+import { MusicBrainzReleaseLink } from './MusicBrainzReleaseLink';
 import {
   AlertBanner,
   Button,
@@ -26,9 +28,10 @@ import {
 
 interface LocalFolderOrganizeViewProps {
   folders: LocalMusicFolderDto[];
-  handoff?: { folderIds: string[]; trackIds: string[] } | null;
+  handoff?: LocalFolderOrganizeHandoff | null;
   onNotify: (message: string, isError?: boolean) => void;
   onFoldersChanged: () => void;
+  onHandoffConsumed: () => void;
 }
 
 type PresetId = 'classic' | 'year_album' | 'multi_disc' | 'flat' | 'by_format' | 'custom';
@@ -36,6 +39,8 @@ type PresetId = 'classic' | 'year_album' | 'multi_disc' | 'flat' | 'by_format' |
 type OrganizeForm = {
   folderIds: string[];
   trackIds: string[] | null;
+  source: LocalFolderOrganizeHandoff['source'] | null;
+  releaseOverride: LocalFolderOrganizeHandoff['releaseOverride'];
   locationMode: LocalFolderOrganizeLocationMode;
   transferMode: LocalFileOperationTransferMode;
   targetRootPath: string;
@@ -101,6 +106,8 @@ function makeInitialForm(
   return {
     folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
     trackIds: handoffTrackIds,
+    source: handoff?.source ?? null,
+    releaseOverride: handoff?.releaseOverride,
     locationMode: 'IN_PLACE',
     transferMode: 'MOVE',
     targetRootPath: '',
@@ -118,6 +125,7 @@ function toPreviewInput(form: OrganizeForm): LocalFolderOrganizePreviewInput {
   return {
     folderIds: form.folderIds,
     ...(form.trackIds ? { trackIds: form.trackIds } : {}),
+    ...(form.releaseOverride ? { releaseOverride: form.releaseOverride } : {}),
     locationMode: form.locationMode,
     transferMode: form.transferMode,
     ...(form.locationMode === 'CONSOLIDATE' ? { targetRootPath: form.targetRootPath.trim() } : {}),
@@ -133,11 +141,51 @@ function statusTone(status: LocalFolderOrganizePreviewStatus): 'success' | 'warn
   return 'neutral';
 }
 
+function OrganizeExceptionDisclosure({ items }: { items: LocalFolderOrganizePreviewResultDto['items'] }) {
+  const { t, isEn } = useI18n();
+  const [open, setOpen] = useState(false);
+
+  if (items.length === 0) return null;
+
+  return (
+    <details
+      className="rounded-lg border border-slate-200 dark:border-zinc-800 px-3 py-2"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-sm font-medium text-slate-700 dark:text-zinc-300">
+        {t('localFolders.organize.toggleExceptionDetails')}
+      </summary>
+      {open && (
+        <div className="mt-3 space-y-2">
+          <h4 className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
+            {t('localFolders.organize.confirmationReasons')}
+          </h4>
+          <div className="max-h-52 space-y-2 overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 p-3">
+            {items.map((item) => (
+              <div key={item.trackId} className="space-y-1 border-b border-slate-100 dark:border-zinc-800 pb-2 last:border-0 last:pb-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
+                  <span className="break-all font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</span>
+                </div>
+                <p className="break-words text-xs text-slate-600 dark:text-zinc-400">
+                  {item.reason ? localizeAlertMessage(item.reason, isEn) : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </details>
+  );
+}
+
 export function LocalFolderOrganizeView({
   folders,
   handoff,
   onNotify,
   onFoldersChanged,
+  onHandoffConsumed,
 }: LocalFolderOrganizeViewProps) {
   const { t, isEn } = useI18n();
   const [form, setForm] = useState<OrganizeForm>(() => makeInitialForm(folders, handoff));
@@ -161,6 +209,8 @@ export function LocalFolderOrganizeView({
         ...current,
         folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
         trackIds: handoff?.trackIds.length ? [...handoff.trackIds] : null,
+        source: handoff?.source ?? null,
+        releaseOverride: handoff?.releaseOverride,
       };
     });
   }, [folders, handoff]);
@@ -198,7 +248,9 @@ export function LocalFolderOrganizeView({
     for (const item of previewItems) counts[item.status] += 1;
     return counts;
   }, [previewItems]);
-  const confirmationItems = previewItems.filter((item) => item.status !== 'READY' || item.reason);
+  const exceptionItems = previewItems.filter((item) => item.status !== 'READY' || item.reason);
+  const sampleItem = readyItems[0];
+  const sampleFileName = sampleItem?.targetPath.split(/[\\/]/).pop() ?? '';
   const previewCanRun = form.folderIds.length > 0 && Boolean(form.template.trim()) &&
     (form.locationMode === 'IN_PLACE' || Boolean(form.targetRootPath.trim()));
   const presetOptions: SelectOption[] = [
@@ -246,6 +298,7 @@ export function LocalFolderOrganizeView({
         ? [...current.folderIds, folderId]
         : current.folderIds.filter((id) => id !== folderId),
       trackIds: null,
+      source: null,
     }));
   };
 
@@ -280,14 +333,9 @@ export function LocalFolderOrganizeView({
   const executeOrganize = async () => {
     if (!preview || readyItems.length === 0 || executing) return;
     const generation = previewGeneration.current;
-    const input: LocalFolderOrganizeExecuteInput = {
+    const input: LocalFolderOrganizeCompactExecuteInput = {
       ...toPreviewInput(form),
-      items: readyItems.map((item) => ({
-        trackId: item.trackId,
-        targetPath: item.targetPath,
-        expectedFileSizeBytes: item.expectedFileSizeBytes,
-        expectedModifiedAtMs: item.expectedModifiedAtMs,
-      })),
+      readyItemsFingerprint: preview.readyItemsFingerprint,
       includeSidecars: form.includeSidecars,
       cleanupEmptyDirs: form.transferMode === 'MOVE' && form.cleanupEmptyDirs,
       registerTargetFolderIfMissing: form.registerTargetFolderIfMissing,
@@ -304,6 +352,10 @@ export function LocalFolderOrganizeView({
       if (generation !== previewGeneration.current) return;
       setExecuteOpen(false);
       setPreview(null);
+      if (form.source === 'release' && form.transferMode === 'MOVE' && result.batch.failedCount === 0) {
+        setForm((current) => ({ ...current, trackIds: null, source: null, releaseOverride: undefined }));
+        onHandoffConsumed();
+      }
     } catch (error) {
       if (generation === previewGeneration.current) {
         onNotify(localizeAlertMessage(error instanceof Error ? error.message : String(error), isEn), true);
@@ -333,7 +385,7 @@ export function LocalFolderOrganizeView({
                   <input
                     type="checkbox"
                     checked={form.folderIds.includes(folder.id)}
-                    disabled={executing}
+                    disabled={executing || Boolean(form.releaseOverride)}
                     onChange={(event) => toggleFolder(folder.id, event.target.checked)}
                     className="mt-0.5 accent-blue-600"
                   />
@@ -347,8 +399,35 @@ export function LocalFolderOrganizeView({
           )}
           {form.trackIds && (
             <p className="rounded-lg bg-blue-50 dark:bg-blue-950/30 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
-              {t('localFolders.organize.keeperHandoff', { count: form.trackIds.length })}
+              {t(form.source === 'release'
+                ? form.releaseOverride
+                  ? 'localFolders.organize.releaseOverrideHandoff'
+                  : 'localFolders.organize.releaseHandoff'
+                : 'localFolders.organize.keeperHandoff', { count: form.trackIds.length })}
             </p>
+          )}
+          {form.releaseOverride && (
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30 px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-blue-800 dark:text-blue-200">
+                  {t('localFolders.organize.selectedRelease')}
+                </p>
+                <MusicBrainzReleaseLink
+                  mbid={form.releaseOverride.mbid}
+                  className="inline-flex max-w-full items-center gap-1 break-all text-sm font-semibold text-blue-800 hover:underline dark:text-blue-200"
+                >
+                  {form.releaseOverride.title}
+                </MusicBrainzReleaseLink>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={executing}
+                onClick={() => updateForm({ releaseOverride: undefined })}
+              >
+                {t('localFolders.organize.clearRelease')}
+              </Button>
+            </div>
           )}
         </section>
 
@@ -549,37 +628,28 @@ export function LocalFolderOrganizeView({
             <p className="rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
               {t('localFolders.organize.noPreviewItems')}
             </p>
-          ) : (
-            <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-zinc-800">
-              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-zinc-900/70 text-slate-600 dark:text-zinc-300">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.source')}</th>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.target')}</th>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.status')}</th>
-                    <th className="px-3 py-2 font-medium">{t('localFolders.organize.table.reason')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                  {preview.items.map((item) => (
-                    <tr key={item.trackId}>
-                      <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">
-                        <span className="text-slate-400 dark:text-zinc-500">{item.folderName}: </span>{item.sourcePath}
-                      </td>
-                      <td className="max-w-sm break-all px-3 py-2 font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</td>
-                      <td className="px-3 py-2">
-                        <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
-                      </td>
-                      <td className="max-w-xs break-words px-3 py-2 text-slate-600 dark:text-zinc-400">
-                        {item.reason
-                          ? localizeAlertMessage(item.reason, isEn)
-                          : item.status === 'READY' ? '—' : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          ) : sampleItem ? (
+            <div className="grid min-w-0 gap-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 sm:grid-cols-2">
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+                  {t('localFolders.organize.sampleFileName')}
+                </p>
+                <p className="break-all font-mono text-sm text-slate-800 dark:text-zinc-200">{sampleFileName}</p>
+              </div>
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
+                  {t('localFolders.organize.sampleTargetPath')}
+                </p>
+                <p className="break-all font-mono text-sm text-slate-800 dark:text-zinc-200">{sampleItem.targetPath}</p>
+              </div>
             </div>
+          ) : (
+            <p className="rounded-lg border border-dashed border-slate-300 dark:border-zinc-700 py-8 text-center text-sm text-slate-500 dark:text-zinc-400">
+              {t('localFolders.organize.noReadySample')}
+            </p>
+          )}
+          {exceptionItems.length > 0 && (
+            <OrganizeExceptionDisclosure key={previewGeneration.current} items={exceptionItems} />
           )}
         </section>
       )}
@@ -600,6 +670,16 @@ export function LocalFolderOrganizeView({
           <p className="break-all rounded-lg bg-slate-50 dark:bg-zinc-900 px-3 py-2 font-mono text-xs text-slate-600 dark:text-zinc-300">
             {preview?.targetRootPath ?? t('localFolders.organize.inPlaceSummary', { count: selectedFolders.length })}
           </p>
+          {form.releaseOverride && (
+            <p className="text-sm">
+              <MusicBrainzReleaseLink
+                mbid={form.releaseOverride.mbid}
+                className="inline-flex max-w-full items-center gap-1 break-all font-medium text-blue-700 hover:underline dark:text-blue-300"
+              >
+                {form.releaseOverride.title}
+              </MusicBrainzReleaseLink>
+            </p>
+          )}
           <p className="text-sm text-slate-700 dark:text-zinc-300">
             {t('localFolders.organize.confirmReadyCount', {
               count: readyItems.length,
@@ -614,28 +694,13 @@ export function LocalFolderOrganizeView({
               </span>
             ))}
           </div>
-          {confirmationItems.length > 0 && (
-            <div className="space-y-2">
-              <h4 className="text-xs font-semibold text-slate-700 dark:text-zinc-300">
-                {t('localFolders.organize.confirmationReasons')}
-              </h4>
-              <div className="max-h-52 space-y-2 overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800 p-3">
-                {confirmationItems.map((item) => (
-                  <div key={item.trackId} className="space-y-1 border-b border-slate-100 dark:border-zinc-800 pb-2 last:border-0 last:pb-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <Pill tone={statusTone(item.status)}>{t(ORGANIZE_STATUS_KEYS[item.status])}</Pill>
-                      <span className="break-all font-mono text-slate-700 dark:text-zinc-300">{item.targetPath}</span>
-                    </div>
-                    <p className="break-words text-xs text-slate-600 dark:text-zinc-400">
-                      {item.reason ? localizeAlertMessage(item.reason, isEn) : t(ORGANIZE_STATUS_REASON_KEYS[item.status])}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {exceptionItems.length > 0 && <OrganizeExceptionDisclosure items={exceptionItems} />}
           <div className="flex justify-end gap-2 border-t border-slate-100 dark:border-zinc-800 pt-3">
-            <Button variant="secondary" disabled={executing} onClick={() => setExecuteOpen(false)}>
+            <Button
+              variant="secondary"
+              disabled={executing}
+              onClick={() => setExecuteOpen(false)}
+            >
               {t('common.cancel')}
             </Button>
             <Button variant="primary" loading={executing} onClick={() => void executeOrganize()}>

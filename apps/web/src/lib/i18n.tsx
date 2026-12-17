@@ -1139,6 +1139,12 @@ const EXACT_ALERT_TRANSLATIONS: Record<string, string> = {
 };
 
 const EXACT_ALERT_TRANSLATIONS_ZH: Record<string, string> = {
+  'Local folder path is invalid': '本地目录路径无效',
+  'Selected release exceeds the 100,000 track limit. Choose a smaller directory.': '所选发行超过 100,000 首曲目的限制。请选择更小的目录。',
+  'Local folder entry is not accessible': '无法访问本地目录条目',
+  'Local folder directory was not found': '未找到本地目录',
+  'Local release selection changed. Identify the directory again.': '本地发行选择已变化。请重新识别此目录。',
+  'Could not read local directory': '无法读取本地目录',
   'The track has no embedded Core Tags.': '曲目缺少内嵌核心标签。',
   'The source path already matches the template.': '源路径已符合模板，无需变更。',
   'The target path already exists.': '目标路径已存在。',

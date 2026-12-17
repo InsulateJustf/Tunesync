@@ -18,6 +18,7 @@ import {
 import type {
   LocalMusicFolderDto,
   LocalMusicFolderTracksResponseDto,
+  LocalFolderOrganizeHandoff,
   MatchPlaylistToLocalFolderResultDto,
   ParsedTransferTrack,
   PlatformAccountDto,
@@ -26,6 +27,7 @@ import type {
 import { api } from '../api';
 import { formatSizeBytes } from '../lib/format';
 import { useI18n } from '../lib/i18n';
+import { LocalFolderBrowserModal } from './LocalFolderBrowserModal';
 import { LocalFolderDedupView } from './LocalFolderDedupView';
 import { LocalFolderOrganizeView } from './LocalFolderOrganizeView';
 import { LocalFileOperationHistoryView } from './LocalFileOperationHistoryView';
@@ -48,6 +50,7 @@ import {
 
 interface LocalMusicFolderPanelProps {
   accounts: PlatformAccountDto[];
+  canBrowseLocalFiles: boolean;
   onNotify: (msg: string, isError?: boolean) => void;
   onImportFolderTracks: (folderName: string, tracks: ParsedTransferTrack[]) => void;
 }
@@ -76,6 +79,7 @@ function downloadTextFile(fileName: string, content: string, mimeType: string) {
 
 export function LocalMusicFolderPanel({
   accounts,
+  canBrowseLocalFiles,
   onNotify,
   onImportFolderTracks,
 }: LocalMusicFolderPanelProps) {
@@ -87,7 +91,7 @@ export function LocalMusicFolderPanel({
   const [savingQuarantineDir, setSavingQuarantineDir] = useState(false);
   const [priorityUpdating, setPriorityUpdating] = useState(false);
   const [truncatedScanLimits, setTruncatedScanLimits] = useState<Record<string, number>>({});
-  const [organizeHandoff, setOrganizeHandoff] = useState<{ folderIds: string[]; trackIds: string[] } | null>(null);
+  const [organizeHandoff, setOrganizeHandoff] = useState<LocalFolderOrganizeHandoff | null>(null);
   const [activeView, setActiveView] = useState<LocalMusicFolderView>(localViewFromLocation);
 
   // Add folder modal
@@ -98,11 +102,16 @@ export function LocalMusicFolderPanel({
 
   // Browse tracks modal
   const [browseFolder, setBrowseFolder] = useState<LocalMusicFolderDto | null>(null);
+  const [browseFilesFolder, setBrowseFilesFolder] = useState<LocalMusicFolderDto | null>(null);
   const [browseQuery, setBrowseQuery] = useState('');
   const [browseLosslessOnly, setBrowseLosslessOnly] = useState(false);
   const [browsePage, setBrowsePage] = useState(1);
   const [browseData, setBrowseData] = useState<LocalMusicFolderTracksResponseDto | null>(null);
   const [browseLoading, setBrowseLoading] = useState(false);
+
+  useEffect(() => {
+    if (!canBrowseLocalFiles) setBrowseFilesFolder(null);
+  }, [canBrowseLocalFiles]);
 
   // Match streaming playlist modal
   const [matchFolder, setMatchFolder] = useState<LocalMusicFolderDto | null>(null);
@@ -119,8 +128,10 @@ export function LocalMusicFolderPanel({
     try {
       const list = await api.getLocalFolders();
       setFolders(list);
+      return true;
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -314,7 +325,7 @@ export function LocalMusicFolderPanel({
   };
   const handleViewChange = (
     nextView: LocalMusicFolderView,
-    handoff?: { folderIds: string[]; trackIds: string[] },
+    handoff?: LocalFolderOrganizeHandoff,
   ) => {
     setOrganizeHandoff(handoff ?? null);
     setActiveView(nextView);
@@ -323,6 +334,15 @@ export function LocalMusicFolderPanel({
     if (nextView === 'manage') url.searchParams.delete('localView');
     else url.searchParams.set('localView', nextView);
     window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+  const handleReleaseOrganizeHandoff = async (
+    handoff: LocalFolderOrganizeHandoff,
+    isCurrent: () => boolean,
+  ) => {
+    const refreshed = await loadFolders();
+    if (!refreshed || !isCurrent()) return;
+    setBrowseFilesFolder(null);
+    handleViewChange('organize', handoff);
   };
   const handleImportToStreaming = async (folder: LocalMusicFolderDto) => {
     try {
@@ -455,6 +475,7 @@ export function LocalMusicFolderPanel({
               handoff={organizeHandoff}
               onNotify={onNotify}
               onFoldersChanged={() => void loadFolders()}
+              onHandoffConsumed={() => setOrganizeHandoff(null)}
             />
           ) : (
             <>
@@ -575,6 +596,16 @@ export function LocalMusicFolderPanel({
                         <ListMusic className="size-3.5" />
                         {t('localFolders.browseTracks')}
                       </Button>
+                        {canBrowseLocalFiles && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setBrowseFilesFolder(folder)}
+                          >
+                            <FolderOpen className="size-3.5" />
+                            {t('localFolders.browseFiles')}
+                          </Button>
+                        )}
                       <Button
                         variant="primary"
                         size="sm"
@@ -720,6 +751,14 @@ export function LocalMusicFolderPanel({
           </div>
         </div>
       </Modal>
+
+      {canBrowseLocalFiles && browseFilesFolder && (
+        <LocalFolderBrowserModal
+          folder={browseFilesFolder}
+          onClose={() => setBrowseFilesFolder(null)}
+          onOrganizeSelection={handleReleaseOrganizeHandoff}
+        />
+      )}
 
       {/* Match Streaming Playlist <-> Local Folder Modal */}
       <Modal

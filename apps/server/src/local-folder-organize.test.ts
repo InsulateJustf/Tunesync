@@ -93,6 +93,7 @@ const PreviewResponseSchema = z.object({
   targetRootPath: z.string().nullable(),
   targetFolderRegistered: z.boolean(),
   warnings: z.array(z.string()),
+  readyItemsFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   items: z.array(z.object({
     trackId: z.string(),
     folderId: z.string(),
@@ -174,6 +175,69 @@ async function completedAsyncJob(bundle: ServerBundle, jobId: string): Promise<u
 }
 
 describe('local folder organize HTTP API', () => {
+  it('accepts a maximum-size track selection through the bounded preview route', async () => {
+    const dataDir = tempDir('tunesync-organize-large-preview-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const trackIds = Array.from({ length: 100_000 }, (_, index) => `missing-track-${String(index).padStart(6, '0')}`);
+    const payload = { folderIds: [folderId], trackIds };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(1024 * 1024);
+
+    const response = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/preview',
+      payload,
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      error: 'A selected track is not in the requested Local Music Folders',
+    });
+  });
+
+  it('executes a matching compact preview and rejects a changed target fingerprint', async () => {
+    const dataDir = tempDir('tunesync-organize-compact-execute-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const sourcePath = path.join(musicRoot, 'loose.flac');
+    const audioBytes = taggedFlac('Compact Song');
+    fs.writeFileSync(sourcePath, audioBytes);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<AlbumArtist>/<Album>/<Title>' };
+    const preview = await previewOrganize(bundle, options);
+    expect(preview.readyItemsFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+    const staleResponse = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        folderIds: [folderId],
+        template: '<Title>',
+        readyItemsFingerprint: preview.readyItemsFingerprint,
+      },
+    });
+    expect(staleResponse.statusCode).toBe(409);
+    expect(staleResponse.json()).toMatchObject({
+      error: 'The organize preview is stale or the requested target does not match its template.',
+    });
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+
+    const executeResponse = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: { ...options, readyItemsFingerprint: preview.readyItemsFingerprint },
+    });
+    expect(executeResponse.statusCode, executeResponse.body).toBe(200);
+    const mutation = MutationResponseSchema.parse(executeResponse.json());
+    expect(mutation.batch.movedCount).toBe(1);
+    expect(mutation.items[0]?.targetPath).toBe(preview.items[0]?.targetPath);
+    expect(fs.existsSync(sourcePath)).toBe(false);
+    expect(fs.readFileSync(preview.items[0]!.targetPath)).toEqual(audioBytes);
+  });
   it('previews tag-derived paths, moves unchanged audio bytes, and restores the original path', async () => {
     const dataDir = tempDir('tunesync-organize-data-');
     const musicRoot = path.join(dataDir, 'music');
@@ -245,6 +309,201 @@ describe('local folder organize HTTP API', () => {
     expect(restoreResponse.statusCode).toBe(200);
     expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
     expect(fs.existsSync(item.targetPath)).toBe(false);
+  });
+
+  it('copies a confirmed release layout without rewriting embedded tags or unselected tracks', async () => {
+    const dataDir = tempDir('tunesync-organize-release-copy-');
+    const musicRoot = path.join(dataDir, 'music');
+    const targetRoot = path.join(dataDir, 'organized');
+    fs.mkdirSync(musicRoot);
+    fs.mkdirSync(targetRoot);
+    const sourcePath = path.join(musicRoot, 'opening.flac');
+    const echoPath = path.join(musicRoot, 'echo.flac');
+    const audioBytes = buildFlac({
+      TITLE: 'Opening',
+      ARTIST: 'Track Performer',
+      ALBUMARTIST: 'Embedded Artist',
+      ALBUM: 'Embedded Album',
+      TRACKNUMBER: '01',
+      YEAR: '1998',
+    });
+    const echoBytes = taggedFlac('Echo', { TRACKNUMBER: '02' });
+    fs.writeFileSync(sourcePath, audioBytes);
+    fs.writeFileSync(echoPath, echoBytes);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const tracksResponse = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folderId}/tracks` });
+    const tracks = z.object({
+      tracks: z.array(z.object({
+        id: z.string(),
+        fileName: z.string(),
+        album: z.string(),
+      })),
+    }).parse(tracksResponse.json()).tracks;
+    const openingTrack = tracks.find((track) => track.fileName === 'opening.flac');
+    expect(openingTrack?.album).toBe('Embedded Album');
+    expect(tracks).toHaveLength(2);
+
+    const options = {
+      folderIds: [folderId],
+      trackIds: [openingTrack!.id],
+      locationMode: 'CONSOLIDATE',
+      transferMode: 'COPY',
+      targetRootPath: targetRoot,
+      template: '<AlbumArtist>/<Year> - <Album>/<Track> - <Title>',
+      conflictPolicy: 'APPEND_SUFFIX',
+      releaseOverride: {
+        mbid: '123e4567-e89b-42d3-a456-426614174000',
+        title: 'Confirmed Album',
+        artist: 'Release Artist',
+        year: '2024',
+      },
+    };
+    const originalTargetPath = path.join(targetRoot, 'Release Artist', '2024 - Confirmed Album', '01 - Opening.flac');
+    const existingBytes = Buffer.from('existing target must remain untouched');
+    fs.mkdirSync(path.dirname(originalTargetPath), { recursive: true });
+    fs.writeFileSync(originalTargetPath, existingBytes);
+
+    const preview = await previewOrganize(bundle, options);
+    expect(preview.items).toHaveLength(1);
+    expect(preview.items[0]).toMatchObject({
+      targetPath: path.join(targetRoot, 'Release Artist', '2024 - Confirmed Album', '01 - Opening (2).flac'),
+      status: 'READY',
+    });
+    const planned = preview.items[0]!;
+    const staleExecution = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        ...options,
+        releaseOverride: { ...options.releaseOverride, title: 'A Different Edition' },
+        items: [{
+          trackId: planned.trackId,
+          targetPath: planned.targetPath,
+          expectedFileSizeBytes: planned.expectedFileSizeBytes,
+          expectedModifiedAtMs: planned.expectedModifiedAtMs,
+        }],
+      },
+    });
+    expect(staleExecution.statusCode).toBe(409);
+
+    await executeReadyItems(bundle, preview, options);
+    expect(fs.readFileSync(planned.targetPath)).toEqual(audioBytes);
+    expect(fs.readFileSync(originalTargetPath)).toEqual(existingBytes);
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+    expect(fs.readFileSync(echoPath)).toEqual(echoBytes);
+    expect(fs.existsSync(path.join(targetRoot, 'Release Artist', '2024 - Confirmed Album', '02 - Echo.flac'))).toBe(false);
+
+    const folderList = await bundle.app.inject({ method: 'GET', url: '/api/local-folders' });
+    const targetFolder = z.array(z.object({ id: z.string(), folderPath: z.string() }))
+      .parse(folderList.json())
+      .find((folder) => folder.folderPath === targetRoot);
+    expect(targetFolder).toBeDefined();
+    const targetTracksResponse = await bundle.app.inject({
+      method: 'GET',
+      url: `/api/local-folders/${targetFolder!.id}/tracks`,
+    });
+    const targetTracks = z.object({ tracks: z.array(z.object({ album: z.string() })) })
+      .parse(targetTracksResponse.json()).tracks;
+    expect(targetTracks).toHaveLength(1);
+    expect(targetTracks[0]?.album).toBe('Embedded Album');
+  });
+
+  it('cleans a missing release year while keeping the track performer in template paths', async () => {
+    const dataDir = tempDir('tunesync-organize-release-empty-year-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    fs.writeFileSync(path.join(musicRoot, 'opening.flac'), buildFlac({
+      TITLE: 'Opening',
+      ARTIST: 'Track Performer',
+      ALBUMARTIST: 'Embedded Artist',
+      ALBUM: 'Embedded Album',
+      TRACKNUMBER: '01',
+    }));
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const tracksResponse = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folderId}/tracks` });
+    const trackId = z.object({ tracks: z.array(z.object({ id: z.string() })) })
+      .parse(tracksResponse.json()).tracks[0]!.id;
+
+    const preview = await previewOrganize(bundle, {
+      folderIds: [folderId],
+      trackIds: [trackId],
+      locationMode: 'CONSOLIDATE',
+      transferMode: 'COPY',
+      targetRootPath: path.join(dataDir, 'organized'),
+      template: '<Artist>/<AlbumArtist>/<Year> - <Album>/<Track> - <Title>',
+      releaseOverride: {
+        mbid: '123e4567-e89b-42d3-a456-426614174000',
+        title: 'Confirmed Album',
+        artist: 'Release Artist',
+        year: null,
+      },
+    });
+    expect(preview.items[0]?.targetPath).toBe(path.join(
+      dataDir,
+      'organized',
+      'Track Performer',
+      'Release Artist',
+      'Confirmed Album',
+      '01 - Opening.flac',
+    ));
+  });
+
+  it('rejects invalid release overrides and overrides without a single folder-scoped track selection', async () => {
+    const dataDir = tempDir('tunesync-organize-release-validation-');
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const releaseOverride = {
+      mbid: '123e4567-e89b-42d3-a456-426614174000',
+      title: 'Edition',
+      artist: 'Release Artist',
+      year: '2024',
+    };
+    const base = {
+      folderIds: ['folder-one'],
+      trackIds: ['track-one'],
+      locationMode: 'CONSOLIDATE',
+      transferMode: 'COPY',
+      targetRootPath: path.join(dataDir, 'organized'),
+      template: '<AlbumArtist>/<Year> - <Album>/<Title>',
+      releaseOverride,
+    };
+    const invalidPreviews: Record<string, unknown>[] = [
+      { ...base, releaseOverride: { ...releaseOverride, mbid: 'not-a-uuid' } },
+      { ...base, releaseOverride: { ...releaseOverride, title: `bad\0title` } },
+      { ...base, releaseOverride: { ...releaseOverride, artist: ' '.repeat(1001) } },
+      { ...base, releaseOverride: { ...releaseOverride, year: '2024-01-01' } },
+      { ...base, trackIds: undefined },
+      { ...base, folderIds: ['folder-one', 'folder-two'] },
+    ];
+
+    for (const payload of invalidPreviews) {
+      const response = await bundle.app.inject({
+        method: 'POST',
+        url: '/api/local-folders/organize/preview',
+        payload,
+      });
+      expect(response.statusCode).toBe(400);
+    }
+
+    const invalidExecution = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        ...base,
+        trackIds: undefined,
+        items: [{
+          trackId: 'track-one',
+          targetPath: path.join(dataDir, 'organized', 'Release Artist', '2024 - Edition', 'Song.flac'),
+          expectedFileSizeBytes: 1,
+          expectedModifiedAtMs: 1,
+        }],
+      },
+    });
+    expect(invalidExecution.statusCode).toBe(400);
   });
 
   it('sanitizes Windows reserved device names in preview and execution paths', async () => {

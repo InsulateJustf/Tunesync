@@ -1257,7 +1257,13 @@ export function App() {
               />
             )}
             {tab === 'transfer' && (
-              <PlaylistTransferPage accounts={accounts} onNotify={notify} />
+              <PlaylistTransferPage
+                accounts={accounts}
+                onNotify={notify}
+                canBrowseLocalFiles={
+                  !authStatus?.multiUserEnabled || authStatus.currentUser?.role === 'admin'
+                }
+              />
             )}
             {tab === 'settings' && (
               <SettingsPage

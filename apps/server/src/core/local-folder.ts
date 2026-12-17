@@ -1,21 +1,33 @@
 import crypto from 'node:crypto';
 import fs, { type BigIntStats } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import type {
-  CanonicalTrack,
-  CreateLocalMusicFolderInput,
-  LocalFolderMatchItemDto,
-  LocalMusicFolderDto,
-  LocalMusicFolderSettingsDto,
-  LocalMusicFolderTracksQuery,
-  LocalMusicFolderTracksResponseDto,
-  LocalMusicScanResultDto,
-  LocalMusicTrackDto,
-  MatchPlaylistToLocalFolderInput,
-  MatchPlaylistToLocalFolderResultDto,
-  ParsedTransferTrack,
+import {
+  LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE,
+  LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT,
+  LocalFolderDirectoryPathSchema,
+  type CanonicalTrack,
+  type CreateLocalMusicFolderInput,
+  type LocalFolderDirectoryEntriesDto,
+  type LocalFolderDirectoryEntriesQuery,
+  type LocalFolderDirectoryEntryDto,
+  type LocalFolderIdentifyReleaseInput,
+  type LocalFolderReleaseGroupDto,
+  type LocalFolderReleaseIdentificationDto,
+  type LocalFolderReleaseOrganizeSelectionDto,
+  type LocalFolderReleaseOrganizeSelectionInput,
+  type LocalFolderMatchItemDto,
+  type LocalMusicFolderDto,
+  type LocalMusicFolderSettingsDto,
+  type LocalMusicFolderTracksQuery,
+  type LocalMusicFolderTracksResponseDto,
+  type LocalMusicScanResultDto,
+  type LocalMusicTrackDto,
+  type MatchPlaylistToLocalFolderInput,
+  type MatchPlaylistToLocalFolderResultDto,
+  type ParsedTransferTrack,
 } from '@tunesync/shared';
 import {
   appSettings,
@@ -26,8 +38,14 @@ import {
   type DbContext,
 } from '../db/index.js';
 import type { AdapterRegistry } from '../adapters/index.js';
-import { readAudioFileTags, SUPPORTED_AUDIO_EXTENSIONS, TAG_SCHEMA_VERSION } from './audio-tags.js';
+import {
+  readAudioFileTags,
+  readEmbeddedReleaseTags,
+  SUPPORTED_AUDIO_EXTENSIONS,
+  TAG_SCHEMA_VERSION,
+} from './audio-tags.js';
 import { classifyTrackByRules } from './classifier/rules.js';
+import { lookupMusicBrainzReleases } from './classifier/musicbrainz.js';
 import { artistSimilarity, titleSimilarity } from './matcher.js';
 import type { SyncService } from './sync-engine.js';
 
@@ -55,6 +73,20 @@ const SKIP_DIR_NAMES = new Set([
 
 const DEFAULT_MAX_SCAN_FILES = 25_000;
 const QUARANTINE_SETTINGS_KEY = 'local_folder_quarantine_dir';
+export const LOCAL_FOLDER_PATH_INVALID = 'Local folder path is invalid';
+const LOCAL_FOLDER_ENTRY_FORBIDDEN = 'Local folder entry is not accessible';
+const LOCAL_FOLDER_DIRECTORY_NOT_FOUND = 'Local folder directory was not found';
+export const LOCAL_FOLDER_DIRECTORY_READ_FAILED = 'Could not read local directory';
+export const LOCAL_RELEASE_SELECTION_CHANGED = 'Local release selection changed. Identify the directory again.';
+const LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED = `Selected release exceeds the ${LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT.toLocaleString('en-US')} track limit. Choose a smaller directory.`;
+
+function normalizeLocalTagValue(value: string): string {
+  return value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+}
+
+function compareUtf16CodePoints(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
 
 function resolvePathWithMissingDescendants(candidate: string): string {
   let existingPath = path.resolve(candidate);
@@ -184,6 +216,150 @@ function pathsOverlap(left: string, right: string): boolean {
 function getErrorCode(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || !('code' in error)) return undefined;
   return typeof error.code === 'string' ? error.code : undefined;
+}
+
+function mapBrowsableFilesystemError(error: unknown): LocalFolderError {
+  if (error instanceof LocalFolderError) return error;
+  const code = getErrorCode(error);
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
+  }
+  if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') {
+    return new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+  }
+  return new LocalFolderError(LOCAL_FOLDER_DIRECTORY_READ_FAILED, 500);
+}
+
+interface BrowsableDirectory {
+  absolutePath: string;
+  rootPath: string;
+  relativePath: string;
+  nativeRelativePath: string;
+  rootStat: BigIntStats;
+  stat: BigIntStats;
+}
+
+interface BrowsableDirectoryReader {
+  path: string;
+  checkPath?: () => void;
+}
+
+interface TrackRefreshSource {
+  locationPath: string;
+  readPath: string;
+  fileStat?: BigIntStats;
+  beforeRead?: () => void;
+}
+
+
+function sameDirectory(expected: BigIntStats, current: BigIntStats): boolean {
+  return current.isDirectory() && current.dev === expected.dev && current.ino === expected.ino;
+}
+
+function isSymlinkAtPath(target: string): boolean {
+  try {
+    return fs.lstatSync(target, { bigint: true }).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+const LINUX_O_PATH = 0o10000000; // Linux O_PATH uses asm-generic UAPI 010000000; Node does not expose it.
+
+async function openLinuxBrowsableDirectory(target: string): Promise<FileHandle> {
+  const flags = LINUX_O_PATH | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+  try {
+    return await fs.promises.open(target, flags);
+  } catch (error) {
+    if (getErrorCode(error) === 'ENOTDIR' && isSymlinkAtPath(target)) {
+      throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+    }
+    throw error;
+  }
+}
+
+function releaseSelectionError(error: unknown): LocalFolderError {
+  const code = getErrorCode(error);
+  if (
+    code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'ESTALE' ||
+    (error instanceof LocalFolderError && (error.statusCode === 403 || error.statusCode === 404))
+  ) {
+    return new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+  }
+  return mapBrowsableFilesystemError(error);
+}
+
+function isValidBrowsableRelativePath(relativePath: string): boolean {
+  if (relativePath === '') return true;
+  if (path.isAbsolute(relativePath)) return false;
+  if (process.platform === 'win32' && (relativePath.includes('\\') || relativePath.includes(':'))) return false;
+  return relativePath.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+type LinuxMountEntry = { device: string; root: string; mountPoint: string };
+type LinuxMountLocation = { device: string; physicalPath: string };
+function decodeMountInfoPath(value: string): string {
+  return value.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+async function linuxMountLocations(targets: string[]): Promise<{
+  mounts: LinuxMountEntry[];
+  locations: LinuxMountLocation[];
+}> {
+  const contents = await fs.promises.readFile('/proc/self/mountinfo', 'utf8');
+  const mounts: LinuxMountEntry[] = contents.split('\n').flatMap((line) => {
+    const fields = line.split(' ');
+    if (fields.length < 6) return [];
+    return [{
+      device: fields[2]!,
+      root: decodeMountInfoPath(fields[3]!),
+      mountPoint: decodeMountInfoPath(fields[4]!),
+    }];
+  });
+  const locations = targets.map((target) => {
+    let selected: LinuxMountEntry | undefined;
+    for (const mount of mounts) {
+      if (
+        isWithinPath(mount.mountPoint, target) &&
+        (!selected || mount.mountPoint.length > selected.mountPoint.length)
+      ) selected = mount;
+    }
+    if (!selected) throw new Error('Could not resolve Linux mount location');
+    const suffix = path.relative(selected.mountPoint, target);
+    return {
+      device: selected.device,
+      physicalPath: path.resolve('/', selected.root, suffix),
+    };
+  });
+  return { mounts, locations };
+}
+
+async function isWithinQuarantineDirectory(quarantinePath: string, candidatePath: string): Promise<boolean> {
+  const quarantineRealPath = resolvePathWithMissingDescendants(quarantinePath);
+  if (isWithinPath(quarantineRealPath, candidatePath)) return true;
+
+  const quarantineLocations = await getDirectoryPathLocationsAsync(quarantineRealPath);
+  const candidateLocations = await getDirectoryPathLocationsAsync(candidatePath);
+  if (pathLocationIsWithin(quarantineLocations, candidateLocations)) return true;
+
+  if (process.platform !== 'linux') return false;
+  const { mounts, locations } = await linuxMountLocations([quarantineRealPath, candidatePath]);
+  const [quarantineLocation, candidateLocation] = locations;
+  const mountedQuarantineLocations = mounts
+    .filter((mount) => isWithinPath(quarantineRealPath, mount.mountPoint))
+    .map((mount) => ({ device: mount.device, physicalPath: path.resolve('/', mount.root) }));
+  return Boolean(
+    quarantineLocation && candidateLocation &&
+    quarantineLocation.device === candidateLocation.device &&
+    isWithinPath(quarantineLocation.physicalPath, candidateLocation.physicalPath),
+  ) || Boolean(
+    candidateLocation && mountedQuarantineLocations.some((mount) =>
+      mount.device === candidateLocation.device &&
+      isWithinPath(mount.physicalPath, candidateLocation.physicalPath),
+    ),
+  );
 }
 
 function getMaxScanFiles(): number {
@@ -835,8 +1011,37 @@ export class LocalMusicFolderService {
     filePaths: string[],
     statBigintSync?: (target: string) => BigIntStats,
   ): Promise<void> {
-    const folders = this.ctx.db.select().from(localMusicFolders).all();
     const statReader = statBigintSync ? async (target: string) => statBigintSync(target) : undefined;
+    return this.refreshTracksAtPathsWithSource(filePaths, statReader, async (filePath) => {
+      const realPath = await fs.promises.realpath(filePath);
+      return { locationPath: realPath, readPath: realPath };
+    });
+  }
+
+  private async refreshReleaseTracksAtPaths(
+    filePaths: string[],
+    reader: BrowsableDirectoryReader,
+  ): Promise<void> {
+    return this.refreshTracksAtPathsWithSource(filePaths, undefined, async (filePath) => {
+      reader.checkPath?.();
+      const readPath = path.join(reader.path, path.basename(filePath));
+      const fileStat = await fs.promises.lstat(readPath, { bigint: true });
+      if (!fileStat.isFile()) throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+      return {
+        locationPath: filePath,
+        readPath,
+        fileStat,
+        beforeRead: reader.checkPath,
+      };
+    });
+  }
+
+  private async refreshTracksAtPathsWithSource(
+    filePaths: string[],
+    statReader: ((target: string) => Promise<BigIntStats>) | undefined,
+    sourceForPath: (filePath: string) => Promise<TrackRefreshSource>,
+  ): Promise<void> {
+    const folders = this.ctx.db.select().from(localMusicFolders).all();
     const locationsByFolder = new Map<string, DirectoryPathLocation[]>();
     for (const folder of folders) {
       try {
@@ -851,10 +1056,10 @@ export class LocalMusicFolderService {
     const refreshedFolderIds = new Set<string>();
     let visitedPaths = 0;
     for (const filePath of new Set(filePaths)) {
-      const realFilePath = await fs.promises.realpath(filePath);
-      const fileStat = await fs.promises.stat(realFilePath);
+      const source = await sourceForPath(filePath);
+      const fileStat = source.fileStat ?? await fs.promises.stat(source.locationPath);
       if (!fileStat.isFile()) continue;
-      const fileLocations = await getDirectoryPathLocationsAsync(realFilePath, statReader);
+      const fileLocations = await getDirectoryPathLocationsAsync(source.locationPath, statReader);
       for (const folder of folders) {
         const relativePath = relativePathWithinLocations(
           locationsByFolder.get(folder.id) ?? [],
@@ -865,10 +1070,14 @@ export class LocalMusicFolderService {
           eq(localMusicTracks.folderId, folder.id),
           eq(localMusicTracks.relativePath, relativePath),
         )).get();
-        const modifiedAtMs = fileStat.mtimeMs;
-        const sameSnapshot = Boolean(previous && previous.fileSizeBytes === fileStat.size && previous.modifiedAtMs === modifiedAtMs);
+        const modifiedAtMs = source.fileStat
+          ? Number(source.fileStat.mtimeNs / 1_000_000n) + Number(source.fileStat.mtimeNs % 1_000_000n) / 1_000_000
+          : Number(fileStat.mtimeMs);
+        const fileSizeBytes = Number(fileStat.size);
+        const sameSnapshot = Boolean(previous && previous.fileSizeBytes === fileSizeBytes && previous.modifiedAtMs === modifiedAtMs);
         if (!sameSnapshot || (previous?.tagSchemaVersion ?? 0) < TAG_SCHEMA_VERSION) {
-          const tags = readAudioFileTags(realFilePath, relativePath);
+          source.beforeRead?.();
+          const tags = readAudioFileTags(source.readPath, relativePath, source.fileStat);
           const row = {
             id: previous?.id ?? `ltrk_${crypto.randomBytes(7).toString('hex')}`,
             folderId: folder.id,
@@ -876,7 +1085,7 @@ export class LocalMusicFolderService {
             fileName: path.basename(relativePath),
             format: tags.format,
             lossless: tags.lossless,
-            fileSizeBytes: fileStat.size,
+            fileSizeBytes,
             modifiedAtMs,
             title: tags.title,
             artistsJson: JSON.stringify(tags.artists),
@@ -940,6 +1149,354 @@ export class LocalMusicFolderService {
         lastScannedAt: Date.now(),
       }).where(eq(localMusicFolders.id, folderId)).run();
     }
+  }
+
+  private async resolveBrowsableDirectory(folderId: string, relativePath: string): Promise<BrowsableDirectory> {
+    if (
+      !LocalFolderDirectoryPathSchema.safeParse({ relativePath }).success ||
+      !isValidBrowsableRelativePath(relativePath)
+    ) {
+      throw new LocalFolderError(LOCAL_FOLDER_PATH_INVALID, 400);
+    }
+
+    const folderRow = this.ctx.db
+      .select()
+      .from(localMusicFolders)
+      .where(eq(localMusicFolders.id, folderId))
+      .get();
+    if (!folderRow) throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
+
+    let rootPath: string;
+    let rootStat: BigIntStats;
+    let directoryStat: BigIntStats;
+    try {
+      rootPath = await fs.promises.realpath(folderRow.folderPath);
+      rootStat = await fs.promises.lstat(rootPath, { bigint: true });
+      directoryStat = rootStat;
+      if (rootStat.isSymbolicLink()) throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+      if (!rootStat.isDirectory()) throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
+    } catch (error) {
+      throw mapBrowsableFilesystemError(error);
+    }
+
+    let absolutePath = rootPath;
+    for (const segment of relativePath === '' ? [] : relativePath.split('/')) {
+      const segmentPath = path.join(absolutePath, segment);
+      let segmentStat: BigIntStats;
+      try {
+        segmentStat = await fs.promises.lstat(segmentPath, { bigint: true });
+      } catch (error) {
+        throw mapBrowsableFilesystemError(error);
+      }
+      if (segmentStat.isSymbolicLink()) {
+        throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+      }
+      if (!segmentStat.isDirectory()) {
+        throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
+      }
+
+      try {
+        const realSegmentPath = await fs.promises.realpath(segmentPath);
+        if (!isWithinPath(rootPath, realSegmentPath)) {
+          throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+        }
+        const realSegmentStat = await fs.promises.lstat(realSegmentPath, { bigint: true });
+        if (!sameDirectory(segmentStat, realSegmentStat)) {
+          throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+        }
+        directoryStat = realSegmentStat;
+        absolutePath = realSegmentPath;
+      } catch (error) {
+        throw mapBrowsableFilesystemError(error);
+      }
+    }
+
+    let insideQuarantine: boolean;
+    try {
+      const quarantinePath = this.readQuarantineDir();
+      insideQuarantine = Boolean(
+        quarantinePath && await isWithinQuarantineDirectory(quarantinePath, absolutePath),
+      );
+    } catch {
+      throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_READ_FAILED, 500);
+    }
+    if (insideQuarantine) {
+      throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+    }
+
+    const nativeRelativePath = path.relative(rootPath, absolutePath);
+    return {
+      absolutePath,
+      rootPath,
+      relativePath: nativeRelativePath.split(path.sep).join('/'),
+      nativeRelativePath,
+      rootStat,
+      stat: directoryStat,
+    };
+  }
+
+  private async readBrowsableDirectory<T>(
+    folderId: string,
+    directory: BrowsableDirectory,
+    read: (reader: BrowsableDirectoryReader) => Promise<T>,
+  ): Promise<T> {
+    const assertIdentity = (stat: BigIntStats) => {
+      if (!sameDirectory(directory.stat, stat)) throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+    };
+
+    let handle: FileHandle | undefined;
+    let outcome: { value: T } | { error: LocalFolderError };
+    try {
+      let reader: BrowsableDirectoryReader;
+      // On Linux, descriptor-relative opens keep each child lookup within its verified directory.
+      if (process.platform === 'linux') {
+        handle = await openLinuxBrowsableDirectory(directory.rootPath);
+        if (!sameDirectory(directory.rootStat, await handle.stat({ bigint: true }))) {
+          throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+        }
+        for (const segment of directory.relativePath ? directory.relativePath.split('/') : []) {
+          const childPath = path.join(`/proc/self/fd/${handle.fd}`, segment);
+          const childHandle = await openLinuxBrowsableDirectory(childPath);
+          const parentHandle = handle;
+          handle = childHandle;
+          await parentHandle.close();
+        }
+        assertIdentity(await handle.stat({ bigint: true }));
+        reader = { path: `/proc/self/fd/${handle.fd}` };
+      } else {
+        reader = {
+          path: directory.absolutePath,
+          checkPath: () => assertIdentity(fs.lstatSync(directory.absolutePath, { bigint: true })),
+        };
+        reader.checkPath?.();
+      }
+      const result = await read(reader);
+      const current = await this.resolveBrowsableDirectory(folderId, directory.relativePath);
+      if (directory.absolutePath !== current.absolutePath || !sameDirectory(directory.stat, current.stat)) {
+        throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+      }
+      outcome = { value: result };
+    } catch (error) {
+      outcome = { error: mapBrowsableFilesystemError(error) };
+    }
+
+    let closeFailure: { error: unknown } | undefined;
+    if (handle) {
+      try {
+        await handle.close();
+      } catch (error) {
+        closeFailure = { error };
+      }
+    }
+    if ('error' in outcome) throw outcome.error;
+    if (closeFailure) throw mapBrowsableFilesystemError(closeFailure.error);
+    return outcome.value;
+  }
+
+  private async collectCurrentLayerTagGroups(folderId: string, relativePath: string): Promise<{
+    directory: BrowsableDirectory;
+    groups: LocalFolderReleaseGroupDto[];
+    fileNamesByGroup: Map<string, string[]>;
+    unidentifiedAudioCount: number;
+    untaggedArtistAlbums: string[];
+  }> {
+    const directory = await this.resolveBrowsableDirectory(folderId, relativePath);
+    const membersByLocalTagGroup = new Map<string, { fileName: string; album: string; artist: string }[]>();
+    const untaggedArtistAlbums = new Set<string>();
+    let unidentifiedAudioCount = 0;
+    let visitedEntries = 0;
+
+    await this.readBrowsableDirectory(folderId, directory, async (reader) => {
+      const directoryHandle = await fs.promises.opendir(reader.path);
+      for await (const entry of directoryHandle) {
+        visitedEntries += 1;
+        if (visitedEntries % 25 === 0) await setImmediate();
+        if (
+          !entry.isFile() || entry.name.startsWith('.') ||
+          !SUPPORTED_AUDIO_EXTENSIONS.has(path.extname(entry.name).toLowerCase())
+        ) continue;
+
+        reader.checkPath?.();
+        const { album, artist } = readEmbeddedReleaseTags(path.join(reader.path, entry.name));
+        if (!album || !artist) {
+          unidentifiedAudioCount += 1;
+          if (album && !artist) untaggedArtistAlbums.add(album);
+          continue;
+        }
+
+        const albumKey = normalizeLocalTagValue(album);
+        const artistKey = normalizeLocalTagValue(artist);
+        const groupKey = crypto.createHash('sha256')
+          .update(JSON.stringify([albumKey, artistKey]))
+          .digest('hex');
+        const members = membersByLocalTagGroup.get(groupKey);
+        const member = { fileName: entry.name, album, artist };
+        if (members) members.push(member);
+        else membersByLocalTagGroup.set(groupKey, [member]);
+      }
+    });
+
+    const fileNamesByGroup = new Map<string, string[]>();
+    const groups: LocalFolderReleaseGroupDto[] = [...membersByLocalTagGroup.entries()].map(([groupKey, members]) => {
+      members.sort((left, right) => compareUtf16CodePoints(left.fileName, right.fileName));
+      const fileNames = members.map((member) => member.fileName);
+      fileNamesByGroup.set(groupKey, fileNames);
+      const first = members[0]!;
+      const snapshot = crypto.createHash('sha256')
+        .update(fileNames.join('\u0000'))
+        .digest('hex');
+      return {
+        groupKey,
+        snapshot,
+        album: first.album,
+        artist: first.artist,
+        fileCount: members.length,
+      };
+    });
+    groups.sort((left, right) =>
+      compareUtf16CodePoints(left.album, right.album) ||
+      compareUtf16CodePoints(left.artist, right.artist) ||
+      compareUtf16CodePoints(left.groupKey, right.groupKey),
+    );
+
+    return {
+      directory,
+      groups,
+      fileNamesByGroup,
+      unidentifiedAudioCount,
+      untaggedArtistAlbums: [...untaggedArtistAlbums].sort(compareUtf16CodePoints),
+    };
+  }
+
+  async identifyDirectoryRelease(
+    folderId: string,
+    input: LocalFolderIdentifyReleaseInput,
+  ): Promise<LocalFolderReleaseIdentificationDto> {
+    const collected = await this.collectCurrentLayerTagGroups(folderId, input.relativePath);
+    const selectedLocalTagGroup = input.groupKey
+      ? collected.groups.find((group) => group.groupKey === input.groupKey)
+      : collected.groups.length === 1
+        ? collected.groups[0]
+        : undefined;
+    if (input.groupKey && !selectedLocalTagGroup) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    if (input.snapshot && input.snapshot !== selectedLocalTagGroup?.snapshot) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+
+    const identification: LocalFolderReleaseIdentificationDto = {
+      groups: collected.groups,
+      unidentifiedAudioCount: collected.unidentifiedAudioCount,
+      untaggedArtistAlbums: collected.untaggedArtistAlbums,
+      groupKey: selectedLocalTagGroup?.groupKey ?? null,
+      lookupStatus: 'NOT_REQUESTED',
+      candidates: [],
+      nextOffset: null,
+    };
+    if (!selectedLocalTagGroup) return identification;
+
+    const lookup = await lookupMusicBrainzReleases(selectedLocalTagGroup.album, selectedLocalTagGroup.artist, input.offset);
+    return { ...identification, ...lookup };
+  }
+
+  async prepareReleaseOrganizeSelection(
+    folderId: string,
+    input: LocalFolderReleaseOrganizeSelectionInput,
+  ): Promise<LocalFolderReleaseOrganizeSelectionDto> {
+    const collected = await this.collectCurrentLayerTagGroups(folderId, input.relativePath);
+    const selectedGroup = collected.groups.find((group) => group.groupKey === input.groupKey);
+    const fileNames = collected.fileNamesByGroup.get(input.groupKey);
+    if (!selectedGroup || selectedGroup.snapshot !== input.snapshot || !fileNames) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    if (fileNames.length > LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT) {
+      throw new LocalFolderError(LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED, 400);
+    }
+
+    const absolutePaths = fileNames.map((fileName) => path.join(collected.directory.absolutePath, fileName));
+    try {
+      await this.readBrowsableDirectory(folderId, collected.directory, async (reader) => {
+        try {
+          await this.refreshReleaseTracksAtPaths(absolutePaths, reader);
+        } catch (error) {
+          throw releaseSelectionError(error);
+        }
+      });
+      const current = await this.collectCurrentLayerTagGroups(folderId, input.relativePath);
+      const currentGroup = current.groups.find((group) => group.groupKey === input.groupKey);
+      if (current.directory.absolutePath !== collected.directory.absolutePath ||
+        !sameDirectory(collected.directory.stat, current.directory.stat) ||
+        currentGroup?.snapshot !== input.snapshot) {
+        throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+      }
+    } catch (error) {
+      throw releaseSelectionError(error);
+    }
+
+    const relativePaths = fileNames.map((fileName) => path.join(collected.directory.nativeRelativePath, fileName));
+    const tracksByPath = new Map<string, string>();
+    for (let offset = 0; offset < relativePaths.length; offset += 500) {
+      const chunk = relativePaths.slice(offset, offset + 500);
+      const rows = this.ctx.db.select({
+        id: localMusicTracks.id,
+        relativePath: localMusicTracks.relativePath,
+      }).from(localMusicTracks).where(and(
+        eq(localMusicTracks.folderId, folderId),
+        inArray(localMusicTracks.relativePath, chunk),
+      )).all();
+      for (const row of rows) {
+        if (tracksByPath.has(row.relativePath)) {
+          throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+        }
+        tracksByPath.set(row.relativePath, row.id);
+      }
+    }
+    if (tracksByPath.size !== relativePaths.length) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    const trackIds = relativePaths.map((relativePath) => tracksByPath.get(relativePath));
+    if (trackIds.some((trackId) => !trackId)) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    return { folderIds: [folderId], trackIds: trackIds as string[] };
+  }
+
+  async listDirectoryEntries(
+    folderId: string,
+    query: LocalFolderDirectoryEntriesQuery,
+  ): Promise<LocalFolderDirectoryEntriesDto> {
+    const directory = await this.resolveBrowsableDirectory(folderId, query.relativePath);
+    const sourceEntries = await this.readBrowsableDirectory(folderId, directory, (reader) =>
+      fs.promises.readdir(reader.path, { withFileTypes: true }),
+    );
+
+    const entries: LocalFolderDirectoryEntryDto[] = sourceEntries.map((entry) => ({
+      name: entry.name,
+      kind: entry.isDirectory()
+        ? 'DIRECTORY'
+        : entry.isFile()
+          ? 'FILE'
+          : entry.isSymbolicLink()
+            ? 'SYMLINK'
+            : 'OTHER',
+    }));
+    entries.sort((left, right) => {
+      if (left.kind === 'DIRECTORY' && right.kind !== 'DIRECTORY') return -1;
+      if (left.kind !== 'DIRECTORY' && right.kind === 'DIRECTORY') return 1;
+      return left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' }) ||
+        compareUtf16CodePoints(left.name, right.name);
+    });
+
+    const total = entries.length;
+    const start = (query.page - 1) * LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE;
+    return {
+      relativePath: directory.relativePath,
+      entries: entries.slice(start, start + LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE),
+      total,
+      page: query.page,
+      pageSize: LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE,
+    };
   }
 
   listFolderTracks(
