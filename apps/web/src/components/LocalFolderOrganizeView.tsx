@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, FolderOpen, Play, RefreshCw } from 'lucide-react';
+import { ArrowRight, ExternalLink, FolderOpen, Play, RefreshCw } from 'lucide-react';
 import type {
   LocalFolderOrganizeConflictPolicy,
   LocalFolderOrganizeHandoff,
@@ -39,6 +39,7 @@ type OrganizeForm = {
   folderIds: string[];
   trackIds: string[] | null;
   source: LocalFolderOrganizeHandoff['source'] | null;
+  releaseOverride: LocalFolderOrganizeHandoff['releaseOverride'];
   locationMode: LocalFolderOrganizeLocationMode;
   transferMode: LocalFileOperationTransferMode;
   targetRootPath: string;
@@ -105,6 +106,7 @@ function makeInitialForm(
     folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
     trackIds: handoffTrackIds,
     source: handoff?.source ?? null,
+    releaseOverride: handoff?.releaseOverride,
     locationMode: 'IN_PLACE',
     transferMode: 'MOVE',
     targetRootPath: '',
@@ -122,6 +124,7 @@ function toPreviewInput(form: OrganizeForm): LocalFolderOrganizePreviewInput {
   return {
     folderIds: form.folderIds,
     ...(form.trackIds ? { trackIds: form.trackIds } : {}),
+    ...(form.releaseOverride ? { releaseOverride: form.releaseOverride } : {}),
     locationMode: form.locationMode,
     transferMode: form.transferMode,
     ...(form.locationMode === 'CONSOLIDATE' ? { targetRootPath: form.targetRootPath.trim() } : {}),
@@ -206,6 +209,7 @@ export function LocalFolderOrganizeView({
         folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
         trackIds: handoff?.trackIds.length ? [...handoff.trackIds] : null,
         source: handoff?.source ?? null,
+        releaseOverride: handoff?.releaseOverride,
       };
     });
   }, [folders, handoff]);
@@ -353,7 +357,7 @@ export function LocalFolderOrganizeView({
       setExecuteOpen(false);
       setPreview(null);
       if (form.source === 'release' && form.transferMode === 'MOVE' && result.batch.failedCount === 0) {
-        setForm((current) => ({ ...current, trackIds: null, source: null }));
+        setForm((current) => ({ ...current, trackIds: null, source: null, releaseOverride: undefined }));
         onHandoffConsumed();
       }
     } catch (error) {
@@ -385,7 +389,7 @@ export function LocalFolderOrganizeView({
                   <input
                     type="checkbox"
                     checked={form.folderIds.includes(folder.id)}
-                    disabled={executing}
+                    disabled={executing || Boolean(form.releaseOverride)}
                     onChange={(event) => toggleFolder(folder.id, event.target.checked)}
                     className="mt-0.5 accent-blue-600"
                   />
@@ -403,6 +407,32 @@ export function LocalFolderOrganizeView({
                 ? 'localFolders.organize.releaseHandoff'
                 : 'localFolders.organize.keeperHandoff', { count: form.trackIds.length })}
             </p>
+          )}
+          {form.releaseOverride && (
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 dark:border-blue-900 dark:bg-blue-950/30 px-3 py-2.5">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-blue-800 dark:text-blue-200">
+                  {t('localFolders.organize.selectedRelease')}
+                </p>
+                <a
+                  href={`https://musicbrainz.org/release/${form.releaseOverride.mbid}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex max-w-full items-center gap-1 break-all text-sm font-semibold text-blue-800 hover:underline dark:text-blue-200"
+                >
+                  {form.releaseOverride.title}
+                  <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+                </a>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={executing}
+                onClick={() => updateForm({ releaseOverride: undefined })}
+              >
+                {t('localFolders.organize.clearRelease')}
+              </Button>
+            </div>
           )}
         </section>
 
@@ -645,6 +675,19 @@ export function LocalFolderOrganizeView({
           <p className="break-all rounded-lg bg-slate-50 dark:bg-zinc-900 px-3 py-2 font-mono text-xs text-slate-600 dark:text-zinc-300">
             {preview?.targetRootPath ?? t('localFolders.organize.inPlaceSummary', { count: selectedFolders.length })}
           </p>
+          {form.releaseOverride && (
+            <p className="text-sm">
+              <a
+                href={`https://musicbrainz.org/release/${form.releaseOverride.mbid}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex max-w-full items-center gap-1 break-all font-medium text-blue-700 hover:underline dark:text-blue-300"
+              >
+                {form.releaseOverride.title}
+                <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
+              </a>
+            </p>
+          )}
           <p className="text-sm text-slate-700 dark:text-zinc-300">
             {t('localFolders.organize.confirmReadyCount', {
               count: readyItems.length,

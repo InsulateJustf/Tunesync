@@ -42,6 +42,7 @@ export function LocalFolderReleaseIdentificationPane({
     relativePath,
     activeLocalTagGroup?.groupKey ?? null,
     activeLocalTagGroup?.snapshot ?? null,
+    selectedMbid,
   ]);
   const activeSelectionIdentityRef = useRef(activeSelectionIdentity);
   activeSelectionIdentityRef.current = activeSelectionIdentity;
@@ -81,11 +82,14 @@ export function LocalFolderReleaseIdentificationPane({
     }
   };
 
-  const prepareLocalTagGroup = async () => {
+  const prepareCurrentGroup = async (
+    releaseOverride?: LocalFolderOrganizeHandoff['releaseOverride'],
+  ) => {
     const group = activeLocalTagGroup;
-    if (!group || !releaseIdentification || preparingLocalRelease || (
-      releaseIdentification.lookupStatus !== 'NO_MATCH' && releaseIdentification.lookupStatus !== 'UNAVAILABLE'
-    )) return;
+    if (!group || !releaseIdentification || preparingLocalRelease) return;
+    if (!releaseOverride && releaseIdentification.lookupStatus !== 'NO_MATCH' && releaseIdentification.lookupStatus !== 'UNAVAILABLE') {
+      return;
+    }
 
     const requestId = ++releaseRequestSequence.current;
     const selectionIdentity = activeSelectionIdentity;
@@ -101,7 +105,11 @@ export function LocalFolderReleaseIdentificationPane({
         snapshot: group.snapshot,
       });
       if (!isCurrent()) return;
-      await onOrganizeSelection({ ...selection, source: 'release' }, isCurrent);
+      await onOrganizeSelection({
+        ...selection,
+        source: 'release',
+        ...(releaseOverride ? { releaseOverride } : {}),
+      }, isCurrent);
     } catch (requestError) {
       if (isCurrent()) {
         setReleaseError(requestError instanceof Error ? requestError.message : String(requestError));
@@ -109,6 +117,18 @@ export function LocalFolderReleaseIdentificationPane({
     } finally {
       if (isCurrent()) setPreparingLocalRelease(false);
     }
+  };
+
+  const prepareSelectedRelease = () => {
+    const candidate = releaseIdentification?.candidates.find(({ mbid }) => mbid === selectedMbid);
+    if (!candidate) return;
+    const year = candidate.date?.match(/^(\d{4})(?:-|$)/)?.[1] ?? null;
+    return prepareCurrentGroup({
+      mbid: candidate.mbid,
+      title: candidate.title,
+      artist: candidate.artist,
+      year,
+    });
   };
 
   const loadMoreReleases = async () => {
@@ -314,7 +334,7 @@ export function LocalFolderReleaseIdentificationPane({
                   variant="primary"
                   size="sm"
                   loading={preparingLocalRelease}
-                  onClick={() => void prepareLocalTagGroup()}
+                  onClick={() => void prepareCurrentGroup()}
                 >
                   {!preparingLocalRelease && <FolderOpen className="size-3.5" aria-hidden="true" />}
                   {t('localFolders.browser.organizeLocalRelease')}
@@ -348,6 +368,7 @@ export function LocalFolderReleaseIdentificationPane({
                       <button
                         type="button"
                         aria-pressed={isSelected}
+                        disabled={preparingLocalRelease}
                         onClick={() => setSelectedMbid(candidate.mbid)}
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-300 px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-200 dark:hover:bg-blue-950/40"
                       >
@@ -405,6 +426,19 @@ export function LocalFolderReleaseIdentificationPane({
                   </article>
                 );
               })}
+              {selectedMbid && releaseIdentification.candidates.some(({ mbid }) => mbid === selectedMbid) && (
+                <div className="border-t border-slate-200 pt-3 dark:border-zinc-700">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={preparingLocalRelease}
+                    onClick={() => void prepareSelectedRelease()}
+                  >
+                    {!preparingLocalRelease && <FolderOpen className="size-3.5" aria-hidden="true" />}
+                    {t('localFolders.browser.organizeSelectedRelease')}
+                  </Button>
+                </div>
+              )}
               {releaseIdentification.nextOffset !== null && (
                 <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-zinc-700">
                   {paginationError && (

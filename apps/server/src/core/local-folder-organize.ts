@@ -56,12 +56,17 @@ function cleanSegment(value: string): string {
   return neutralizeReservedDeviceName(truncated);
 }
 
-function renderTemplate(template: string, track: LocalMusicTrackDto, extension: string): string {
+function renderTemplate(
+  template: string,
+  track: LocalMusicTrackDto,
+  extension: string,
+  releaseOverride: LocalFolderOrganizePreviewInput['releaseOverride'],
+): string {
   const values: Record<string, string> = {
-    AlbumArtist: track.albumArtist ?? '',
+    AlbumArtist: releaseOverride?.artist ?? track.albumArtist ?? '',
     Artist: track.artists[0] ?? '',
-    Album: track.album ?? '',
-    Year: track.year ?? '',
+    Album: releaseOverride?.title ?? track.album ?? '',
+    Year: releaseOverride ? releaseOverride.year ?? '' : track.year ?? '',
     Disc: track.discNumber === null ? '' : String(track.discNumber).padStart(2, '0'),
     Track: track.trackNumber === null ? '' : String(track.trackNumber).padStart(2, '0'),
     Title: track.title,
@@ -196,7 +201,7 @@ export class LocalFolderOrganizeService {
       const sourcePath = path.resolve(track.absolutePath);
       const allowedRoot = targetRootPath ?? path.resolve(folder.folderPath);
       const extension = path.extname(track.fileName);
-      const relativeTarget = renderTemplate(input.template, track, extension);
+      const relativeTarget = renderTemplate(input.template, track, extension, input.releaseOverride);
       const targetPath = path.resolve(allowedRoot, relativeTarget);
       if (!isWithin(allowedRoot, targetPath)) {
         throw new LocalFolderError('The rendered target path escaped its allowed root', 400);

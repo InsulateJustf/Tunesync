@@ -24,6 +24,7 @@ import type {
   VersionPolicy,
   VersionPriorityType,
   VideoMatchOptions,
+  LocalFolderOrganizeReleaseOverride,
 } from './schemas.js';
 
 export interface PlatformAccountDto {
@@ -1566,13 +1567,6 @@ export type LocalFolderOrganizePreviewStatus =
   | 'SKIPPED_MISSING_TAGS'
   | 'UNCHANGED'
   | 'UNSUPPORTED_HARDLINK';
-
-export interface LocalFolderOrganizeReleaseOverride {
-  mbid: string;
-  title: string;
-  artist: string;
-  year: string | null;
-}
 
 export interface LocalFolderOrganizeHandoff {
   folderIds: string[];
