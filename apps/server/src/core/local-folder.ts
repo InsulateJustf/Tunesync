@@ -1282,10 +1282,8 @@ export class LocalMusicFolderService {
 
     let closeFailure: { error: unknown } | undefined;
     if (handle) {
-      const ownedHandle = handle;
-      handle = undefined;
       try {
-        await ownedHandle.close();
+        await handle.close();
       } catch (error) {
         closeFailure = { error };
       }
