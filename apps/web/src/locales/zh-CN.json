@@ -1606,6 +1606,7 @@
   "localFolders.organize.inPlaceSummary": "在 {{count}} 个目录中原地整理",
   "localFolders.organize.keeperHandoff": "从去重流程继续整理，当前仅包含 {{count}} 首保留曲目。更改目录选择后将整理所选目录中的全部曲目。",
   "localFolders.organize.releaseHandoff": "所选发行的 {{count}} 首曲目已交接整理。更改目录选择后将整理所选目录中的全部曲目。",
+  "localFolders.organize.releaseOverrideHandoff": "所选发行包含 {{count}} 首曲目。",
   "localFolders.organize.mode.consolidate": "归集到目标根目录",
   "localFolders.organize.mode.inPlace": "原地整理",
   "localFolders.organize.modeLabel": "整理位置",

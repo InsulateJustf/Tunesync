@@ -1606,6 +1606,7 @@
   "localFolders.organize.inPlaceSummary": "In-place organization across {{count}} folder(s)",
   "localFolders.organize.keeperHandoff": "Continuing from deduplication with {{count}} keeper track(s). Change the folder selection to organize every track in the selected folders.",
   "localFolders.organize.releaseHandoff": "The selected release has {{count}} track(s). Change the folder selection to organize every track in the selected folders.",
+  "localFolders.organize.releaseOverrideHandoff": "The selected release contains {{count}} tracks.",
   "localFolders.organize.mode.consolidate": "Consolidate to a target root",
   "localFolders.organize.mode.inPlace": "Organize in place",
   "localFolders.organize.modeLabel": "Organization location",

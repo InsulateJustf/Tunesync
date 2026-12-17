@@ -1750,7 +1750,7 @@ const LocalFolderOrganizeBaseSchema = z.object({
   releaseOverride: LocalFolderOrganizeReleaseOverrideSchema.optional(),
 });
 
-function refineOrganizeLocation(
+function refineOrganizeInput(
   input: z.infer<typeof LocalFolderOrganizeBaseSchema>,
   ctx: z.RefinementCtx,
 ): void {
@@ -1777,7 +1777,7 @@ function refineOrganizeLocation(
   }
 }
 
-export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeLocation);
+export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeInput);
 export type LocalFolderOrganizePreviewInput = z.infer<typeof LocalFolderOrganizePreviewSchema>;
 
 export const LocalFolderOrganizeExecuteItemSchema = z.object({
@@ -1796,7 +1796,7 @@ export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeBaseSchema.ex
   includeSidecars: z.boolean().default(true),
   cleanupEmptyDirs: z.boolean().default(false),
   registerTargetFolderIfMissing: z.boolean().default(true),
-}).superRefine(refineOrganizeLocation);
+}).superRefine(refineOrganizeInput);
 export type LocalFolderOrganizeExecuteInput = z.infer<typeof LocalFolderOrganizeExecuteSchema>;
 
 export const LocalFileOperationItemSelectionSchema = z.object({

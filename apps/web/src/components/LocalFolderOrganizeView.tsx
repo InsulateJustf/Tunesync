@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ExternalLink, FolderOpen, Play, RefreshCw } from 'lucide-react';
+import { ArrowRight, FolderOpen, Play, RefreshCw } from 'lucide-react';
 import type {
   LocalFolderOrganizeConflictPolicy,
   LocalFolderOrganizeHandoff,
@@ -13,6 +13,7 @@ import type {
 } from '@tunesync/shared';
 import { api } from '../api';
 import { localizeAlertMessage, useI18n, type TranslationKey } from '../lib/i18n';
+import { MusicBrainzReleaseLink } from './MusicBrainzReleaseLink';
 import {
   AlertBanner,
   Button,
@@ -404,7 +405,9 @@ export function LocalFolderOrganizeView({
           {form.trackIds && (
             <p className="rounded-lg bg-blue-50 dark:bg-blue-950/30 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
               {t(form.source === 'release'
-                ? 'localFolders.organize.releaseHandoff'
+                ? form.releaseOverride
+                  ? 'localFolders.organize.releaseOverrideHandoff'
+                  : 'localFolders.organize.releaseHandoff'
                 : 'localFolders.organize.keeperHandoff', { count: form.trackIds.length })}
             </p>
           )}
@@ -414,15 +417,12 @@ export function LocalFolderOrganizeView({
                 <p className="text-xs font-medium text-blue-800 dark:text-blue-200">
                   {t('localFolders.organize.selectedRelease')}
                 </p>
-                <a
-                  href={`https://musicbrainz.org/release/${form.releaseOverride.mbid}`}
-                  target="_blank"
-                  rel="noreferrer"
+                <MusicBrainzReleaseLink
+                  mbid={form.releaseOverride.mbid}
                   className="inline-flex max-w-full items-center gap-1 break-all text-sm font-semibold text-blue-800 hover:underline dark:text-blue-200"
                 >
                   {form.releaseOverride.title}
-                  <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
-                </a>
+                </MusicBrainzReleaseLink>
               </div>
               <Button
                 variant="secondary"
@@ -677,15 +677,12 @@ export function LocalFolderOrganizeView({
           </p>
           {form.releaseOverride && (
             <p className="text-sm">
-              <a
-                href={`https://musicbrainz.org/release/${form.releaseOverride.mbid}`}
-                target="_blank"
-                rel="noreferrer"
+              <MusicBrainzReleaseLink
+                mbid={form.releaseOverride.mbid}
                 className="inline-flex max-w-full items-center gap-1 break-all font-medium text-blue-700 hover:underline dark:text-blue-300"
               >
                 {form.releaseOverride.title}
-                <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
-              </a>
+              </MusicBrainzReleaseLink>
             </p>
           )}
           <p className="text-sm text-slate-700 dark:text-zinc-300">

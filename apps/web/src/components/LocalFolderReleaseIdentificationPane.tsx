@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ExternalLink, FolderOpen, Music2, RefreshCw } from 'lucide-react';
+import { Check, FolderOpen, Music2, RefreshCw } from 'lucide-react';
 import type { LocalFolderOrganizeHandoff, LocalFolderReleaseIdentificationDto } from '@tunesync/shared';
 import { api } from '../api';
 import { useI18n } from '../lib/i18n';
+import { MusicBrainzReleaseLink } from './MusicBrainzReleaseLink';
 import { AlertBanner, Button } from './ui';
 
 interface LocalFolderReleaseIdentificationPaneProps {
@@ -27,12 +28,13 @@ export function LocalFolderReleaseIdentificationPane({
   const [releasePageLoading, setReleasePageLoading] = useState(false);
   const [paginationError, setPaginationError] = useState<string | null>(null);
   const [selectedMbid, setSelectedMbid] = useState<string | null>(null);
-  const [preparingLocalRelease, setPreparingLocalRelease] = useState(false);
+  const [preparingOrganize, setPreparingOrganize] = useState(false);
   const releaseRequestSequence = useRef(0);
   const mounted = useRef(true);
   const activeLocalTagGroup = releaseIdentification?.groups.find(
     (tagGroup) => tagGroup.groupKey === releaseIdentification.groupKey,
   ) ?? null;
+  const selectedCandidate = releaseIdentification?.candidates.find(({ mbid }) => mbid === selectedMbid) ?? null;
   const resetStaleReleaseCandidates = () => {
     setReleaseIdentification(null);
     setSelectedMbid(null);
@@ -86,7 +88,7 @@ export function LocalFolderReleaseIdentificationPane({
     releaseOverride?: LocalFolderOrganizeHandoff['releaseOverride'],
   ) => {
     const group = activeLocalTagGroup;
-    if (!group || !releaseIdentification || preparingLocalRelease) return;
+    if (!group || !releaseIdentification || preparingOrganize || releasePageLoading) return;
     if (!releaseOverride && releaseIdentification.lookupStatus !== 'NO_MATCH' && releaseIdentification.lookupStatus !== 'UNAVAILABLE') {
       return;
     }
@@ -97,7 +99,7 @@ export function LocalFolderReleaseIdentificationPane({
       requestId === releaseRequestSequence.current &&
       activeSelectionIdentityRef.current === selectionIdentity;
     setReleaseError(null);
-    setPreparingLocalRelease(true);
+    setPreparingOrganize(true);
     try {
       const selection = await api.prepareLocalFolderReleaseOrganize(folderId, {
         relativePath,
@@ -115,13 +117,13 @@ export function LocalFolderReleaseIdentificationPane({
         setReleaseError(requestError instanceof Error ? requestError.message : String(requestError));
       }
     } finally {
-      if (isCurrent()) setPreparingLocalRelease(false);
+      if (isCurrent()) setPreparingOrganize(false);
     }
   };
 
   const prepareSelectedRelease = () => {
-    const candidate = releaseIdentification?.candidates.find(({ mbid }) => mbid === selectedMbid);
-    if (!candidate) return;
+    if (!selectedCandidate) return;
+    const candidate = selectedCandidate;
     const year = candidate.date?.match(/^(\d{4})(?:-|$)/)?.[1] ?? null;
     return prepareCurrentGroup({
       mbid: candidate.mbid,
@@ -134,7 +136,7 @@ export function LocalFolderReleaseIdentificationPane({
   const loadMoreReleases = async () => {
     const current = releaseIdentification;
     const currentTagGroup = activeLocalTagGroup;
-    if (!current || !currentTagGroup || current.nextOffset === null) return;
+    if (!current || !currentTagGroup || current.nextOffset === null || preparingOrganize || releasePageLoading) return;
 
     const requestId = ++releaseRequestSequence.current;
     setReleaseError(null);
@@ -208,7 +210,7 @@ export function LocalFolderReleaseIdentificationPane({
           variant="secondary"
           size="sm"
           loading={releaseLoading}
-          disabled={preparingLocalRelease}
+          disabled={preparingOrganize}
           onClick={() => void identifyRelease(
             releaseIdentification?.groupKey ?? undefined,
             Boolean(releaseIdentification?.groupKey),
@@ -269,7 +271,7 @@ export function LocalFolderReleaseIdentificationPane({
                       key={group.groupKey}
                       type="button"
                       aria-pressed={isActive}
-                      disabled={preparingLocalRelease}
+                      disabled={preparingOrganize}
                       onClick={() => void identifyRelease(group.groupKey, true)}
                       className={`min-w-0 rounded-lg border p-3 text-left transition-colors ${isActive
                         ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/30'
@@ -333,10 +335,11 @@ export function LocalFolderReleaseIdentificationPane({
                 <Button
                   variant="primary"
                   size="sm"
-                  loading={preparingLocalRelease}
+                  loading={preparingOrganize}
+                  disabled={releasePageLoading}
                   onClick={() => void prepareCurrentGroup()}
                 >
-                  {!preparingLocalRelease && <FolderOpen className="size-3.5" aria-hidden="true" />}
+                  {!preparingOrganize && <FolderOpen className="size-3.5" aria-hidden="true" />}
                   {t('localFolders.browser.organizeLocalRelease')}
                 </Button>
               ) : null}
@@ -368,7 +371,7 @@ export function LocalFolderReleaseIdentificationPane({
                       <button
                         type="button"
                         aria-pressed={isSelected}
-                        disabled={preparingLocalRelease}
+                        disabled={preparingOrganize}
                         onClick={() => setSelectedMbid(candidate.mbid)}
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-blue-300 px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-200 dark:hover:bg-blue-950/40"
                       >
@@ -414,27 +417,25 @@ export function LocalFolderReleaseIdentificationPane({
                         </dd>
                       </div>
                     </dl>
-                    <a
-                      href={`https://musicbrainz.org/release/${candidate.mbid}`}
-                      target="_blank"
-                      rel="noreferrer"
+                    <MusicBrainzReleaseLink
+                      mbid={candidate.mbid}
                       className="mt-3 inline-flex max-w-full items-center gap-1.5 break-all text-xs font-medium text-blue-700 hover:underline dark:text-blue-300"
                     >
                       {t('localFolders.browser.openMusicBrainz')}
-                      <ExternalLink className="size-3.5 shrink-0" aria-hidden="true" />
-                    </a>
+                    </MusicBrainzReleaseLink>
                   </article>
                 );
               })}
-              {selectedMbid && releaseIdentification.candidates.some(({ mbid }) => mbid === selectedMbid) && (
+              {selectedCandidate && (
                 <div className="border-t border-slate-200 pt-3 dark:border-zinc-700">
                   <Button
                     variant="primary"
                     size="sm"
-                    loading={preparingLocalRelease}
+                    loading={preparingOrganize}
+                    disabled={releasePageLoading}
                     onClick={() => void prepareSelectedRelease()}
                   >
-                    {!preparingLocalRelease && <FolderOpen className="size-3.5" aria-hidden="true" />}
+                    {!preparingOrganize && <FolderOpen className="size-3.5" aria-hidden="true" />}
                     {t('localFolders.browser.organizeSelectedRelease')}
                   </Button>
                 </div>
@@ -450,6 +451,7 @@ export function LocalFolderReleaseIdentificationPane({
                     variant="secondary"
                     size="sm"
                     loading={releasePageLoading}
+                    disabled={preparingOrganize}
                     onClick={() => void loadMoreReleases()}
                   >
                     {t(paginationError
