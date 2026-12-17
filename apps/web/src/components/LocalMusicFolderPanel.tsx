@@ -18,6 +18,7 @@ import {
 import type {
   LocalMusicFolderDto,
   LocalMusicFolderTracksResponseDto,
+  LocalFolderOrganizeHandoff,
   MatchPlaylistToLocalFolderResultDto,
   ParsedTransferTrack,
   PlatformAccountDto,
@@ -90,7 +91,7 @@ export function LocalMusicFolderPanel({
   const [savingQuarantineDir, setSavingQuarantineDir] = useState(false);
   const [priorityUpdating, setPriorityUpdating] = useState(false);
   const [truncatedScanLimits, setTruncatedScanLimits] = useState<Record<string, number>>({});
-  const [organizeHandoff, setOrganizeHandoff] = useState<{ folderIds: string[]; trackIds: string[] } | null>(null);
+  const [organizeHandoff, setOrganizeHandoff] = useState<LocalFolderOrganizeHandoff | null>(null);
   const [activeView, setActiveView] = useState<LocalMusicFolderView>(localViewFromLocation);
 
   // Add folder modal
@@ -127,8 +128,10 @@ export function LocalMusicFolderPanel({
     try {
       const list = await api.getLocalFolders();
       setFolders(list);
+      return true;
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), true);
+      return false;
     } finally {
       setLoading(false);
     }
@@ -322,7 +325,7 @@ export function LocalMusicFolderPanel({
   };
   const handleViewChange = (
     nextView: LocalMusicFolderView,
-    handoff?: { folderIds: string[]; trackIds: string[] },
+    handoff?: LocalFolderOrganizeHandoff,
   ) => {
     setOrganizeHandoff(handoff ?? null);
     setActiveView(nextView);
@@ -331,6 +334,15 @@ export function LocalMusicFolderPanel({
     if (nextView === 'manage') url.searchParams.delete('localView');
     else url.searchParams.set('localView', nextView);
     window.history.pushState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+  const handleReleaseOrganizeHandoff = async (
+    handoff: LocalFolderOrganizeHandoff,
+    isCurrent: () => boolean,
+  ) => {
+    const refreshed = await loadFolders();
+    if (!refreshed || !isCurrent()) return;
+    setBrowseFilesFolder(null);
+    handleViewChange('organize', handoff);
   };
   const handleImportToStreaming = async (folder: LocalMusicFolderDto) => {
     try {
@@ -463,6 +475,7 @@ export function LocalMusicFolderPanel({
               handoff={organizeHandoff}
               onNotify={onNotify}
               onFoldersChanged={() => void loadFolders()}
+              onHandoffConsumed={() => setOrganizeHandoff(null)}
             />
           ) : (
             <>
@@ -743,6 +756,7 @@ export function LocalMusicFolderPanel({
         <LocalFolderBrowserModal
           folder={browseFilesFolder}
           onClose={() => setBrowseFilesFolder(null)}
+          onOrganizeSelection={handleReleaseOrganizeHandoff}
         />
       )}
 

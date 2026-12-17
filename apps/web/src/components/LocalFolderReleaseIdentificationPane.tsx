@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ExternalLink, Music2, RefreshCw } from 'lucide-react';
-import type { LocalFolderReleaseIdentificationDto } from '@tunesync/shared';
+import { Check, ExternalLink, FolderOpen, Music2, RefreshCw } from 'lucide-react';
+import type { LocalFolderOrganizeHandoff, LocalFolderReleaseIdentificationDto } from '@tunesync/shared';
 import { api } from '../api';
 import { useI18n } from '../lib/i18n';
 import { AlertBanner, Button } from './ui';
@@ -8,6 +8,7 @@ import { AlertBanner, Button } from './ui';
 interface LocalFolderReleaseIdentificationPaneProps {
   folderId: string;
   relativePath: string;
+  onOrganizeSelection: (handoff: LocalFolderOrganizeHandoff, isCurrent: () => boolean) => Promise<void>;
 }
 
 function isConflictError(error: unknown): error is Error & { status: 409 } {
@@ -17,6 +18,7 @@ function isConflictError(error: unknown): error is Error & { status: 409 } {
 export function LocalFolderReleaseIdentificationPane({
   folderId,
   relativePath,
+  onOrganizeSelection,
 }: LocalFolderReleaseIdentificationPaneProps) {
   const { t } = useI18n();
   const [releaseIdentification, setReleaseIdentification] = useState<LocalFolderReleaseIdentificationDto | null>(null);
@@ -25,7 +27,9 @@ export function LocalFolderReleaseIdentificationPane({
   const [releasePageLoading, setReleasePageLoading] = useState(false);
   const [paginationError, setPaginationError] = useState<string | null>(null);
   const [selectedMbid, setSelectedMbid] = useState<string | null>(null);
+  const [preparingLocalRelease, setPreparingLocalRelease] = useState(false);
   const releaseRequestSequence = useRef(0);
+  const mounted = useRef(true);
   const activeLocalTagGroup = releaseIdentification?.groups.find(
     (tagGroup) => tagGroup.groupKey === releaseIdentification.groupKey,
   ) ?? null;
@@ -33,9 +37,21 @@ export function LocalFolderReleaseIdentificationPane({
     setReleaseIdentification(null);
     setSelectedMbid(null);
   };
+  const activeSelectionIdentity = JSON.stringify([
+    folderId,
+    relativePath,
+    activeLocalTagGroup?.groupKey ?? null,
+    activeLocalTagGroup?.snapshot ?? null,
+  ]);
+  const activeSelectionIdentityRef = useRef(activeSelectionIdentity);
+  activeSelectionIdentityRef.current = activeSelectionIdentity;
 
-  useEffect(() => () => {
-    releaseRequestSequence.current += 1;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      releaseRequestSequence.current += 1;
+    };
   }, []);
 
   const identifyRelease = async (groupKey?: string, preserveGroups = false) => {
@@ -62,6 +78,36 @@ export function LocalFolderReleaseIdentificationPane({
       setReleaseError(requestError instanceof Error ? requestError.message : String(requestError));
     } finally {
       if (requestId === releaseRequestSequence.current) setReleaseLoading(false);
+    }
+  };
+
+  const prepareLocalTagGroup = async () => {
+    const group = activeLocalTagGroup;
+    if (!group || !releaseIdentification || preparingLocalRelease || (
+      releaseIdentification.lookupStatus !== 'NO_MATCH' && releaseIdentification.lookupStatus !== 'UNAVAILABLE'
+    )) return;
+
+    const requestId = ++releaseRequestSequence.current;
+    const selectionIdentity = activeSelectionIdentity;
+    const isCurrent = () => mounted.current &&
+      requestId === releaseRequestSequence.current &&
+      activeSelectionIdentityRef.current === selectionIdentity;
+    setReleaseError(null);
+    setPreparingLocalRelease(true);
+    try {
+      const selection = await api.prepareLocalFolderReleaseOrganize(folderId, {
+        relativePath,
+        groupKey: group.groupKey,
+        snapshot: group.snapshot,
+      });
+      if (!isCurrent()) return;
+      await onOrganizeSelection({ ...selection, source: 'release' }, isCurrent);
+    } catch (requestError) {
+      if (isCurrent()) {
+        setReleaseError(requestError instanceof Error ? requestError.message : String(requestError));
+      }
+    } finally {
+      if (isCurrent()) setPreparingLocalRelease(false);
     }
   };
 
@@ -142,6 +188,7 @@ export function LocalFolderReleaseIdentificationPane({
           variant="secondary"
           size="sm"
           loading={releaseLoading}
+          disabled={preparingLocalRelease}
           onClick={() => void identifyRelease(
             releaseIdentification?.groupKey ?? undefined,
             Boolean(releaseIdentification?.groupKey),
@@ -202,6 +249,7 @@ export function LocalFolderReleaseIdentificationPane({
                       key={group.groupKey}
                       type="button"
                       aria-pressed={isActive}
+                      disabled={preparingLocalRelease}
                       onClick={() => void identifyRelease(group.groupKey, true)}
                       className={`min-w-0 rounded-lg border p-3 text-left transition-colors ${isActive
                         ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/30'
@@ -261,6 +309,17 @@ export function LocalFolderReleaseIdentificationPane({
                   </span>
                 </p>
               )}
+              {releaseIdentification.lookupStatus === 'NO_MATCH' || releaseIdentification.lookupStatus === 'UNAVAILABLE' ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={preparingLocalRelease}
+                  onClick={() => void prepareLocalTagGroup()}
+                >
+                  {!preparingLocalRelease && <FolderOpen className="size-3.5" aria-hidden="true" />}
+                  {t('localFolders.browser.organizeLocalRelease')}
+                </Button>
+              ) : null}
             </div>
           )}
           {releaseIdentification.lookupStatus === 'MATCHES' && (

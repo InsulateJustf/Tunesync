@@ -13,6 +13,7 @@ import type {
   MappingStatus,
   MatchCandidate,
   ParsedTransferTrack,
+  LocalFolderOrganizeReleaseOverride,
   Platform,
   ReviewBucket,
   ReviewReason,
@@ -1369,6 +1370,11 @@ export interface LocalFolderReleaseIdentificationDto {
   nextOffset: number | null;
 }
 
+export interface LocalFolderReleaseOrganizeSelectionDto {
+  folderIds: string[];
+  trackIds: string[];
+}
+
 export interface LocalMusicFolderDto {
   id: string;
   name: string;
@@ -1561,6 +1567,13 @@ export type LocalFolderOrganizePreviewStatus =
   | 'SKIPPED_MISSING_TAGS'
   | 'UNCHANGED'
   | 'UNSUPPORTED_HARDLINK';
+
+export interface LocalFolderOrganizeHandoff {
+  folderIds: string[];
+  trackIds: string[];
+  source?: 'release';
+  releaseOverride?: LocalFolderOrganizeReleaseOverride;
+}
 
 export interface LocalFolderOrganizePreviewItemDto {
   trackId: string;

@@ -1722,6 +1722,14 @@ export const LocalFolderDedupQuarantineSchema = z.object({
 });
 export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQuarantineSchema>;
 
+export const LocalFolderOrganizeReleaseOverrideSchema = z.object({
+  mbid: z.string().uuid(),
+  title: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
+  artist: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
+  year: z.string().regex(/^\d{4}$/).nullable(),
+});
+export type LocalFolderOrganizeReleaseOverride = z.infer<typeof LocalFolderOrganizeReleaseOverrideSchema>;
+
 const LocalFolderOrganizeBaseSchema = z.object({
   folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
     (folderIds) => new Set(folderIds).size === folderIds.length,
@@ -1737,6 +1745,7 @@ const LocalFolderOrganizeBaseSchema = z.object({
   template: z.string().trim().min(1).max(2000).default('<AlbumArtist>/<Album>/<Track> - <Title>'),
   conflictPolicy: z.enum(['SKIP', 'APPEND_SUFFIX']).default('SKIP'),
   skipMissingCoreTags: z.boolean().default(true),
+  releaseOverride: LocalFolderOrganizeReleaseOverrideSchema.optional(),
 });
 
 function refineOrganizeLocation(
@@ -1755,6 +1764,13 @@ function refineOrganizeLocation(
       code: z.ZodIssueCode.custom,
       path: ['transferMode'],
       message: 'IN_PLACE organization only supports MOVE transfer mode',
+    });
+  }
+  if (input.releaseOverride && (input.folderIds.length !== 1 || !input.trackIds?.length)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['releaseOverride'],
+      message: 'Release overrides require one folder and a non-empty track selection',
     });
   }
 }
@@ -1822,6 +1838,12 @@ export const LocalFolderIdentifyReleaseSchema = LocalFolderDirectoryPathSchema.e
   }
 });
 export type LocalFolderIdentifyReleaseInput = z.infer<typeof LocalFolderIdentifyReleaseSchema>;
+
+export const LocalFolderReleaseOrganizeSelectionSchema = LocalFolderDirectoryPathSchema.extend({
+  groupKey: LocalFolderReleaseHashSchema,
+  snapshot: LocalFolderReleaseHashSchema,
+});
+export type LocalFolderReleaseOrganizeSelectionInput = z.infer<typeof LocalFolderReleaseOrganizeSelectionSchema>;
 
 export const LocalMusicFolderTracksQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),

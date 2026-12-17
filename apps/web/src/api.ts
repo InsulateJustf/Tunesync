@@ -70,6 +70,8 @@ import type {
   LocalFolderDirectoryEntriesDto,
   LocalFolderIdentifyReleaseInput,
   LocalFolderReleaseIdentificationDto,
+  LocalFolderReleaseOrganizeSelectionInput,
+  LocalFolderReleaseOrganizeSelectionDto,
   LocalFolderDedupScanInput,
   LocalFolderDedupScanResultDto,
   LocalFolderDedupQuarantineInput,
@@ -1526,6 +1528,11 @@ export const api = {
   identifyLocalFolderRelease: (id: string, body: LocalFolderIdentifyReleaseInput) =>
     requestAsync<LocalFolderReleaseIdentificationDto>(
       `/api/local-folders/${encodeURIComponent(id)}/entries/identify-release`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  prepareLocalFolderReleaseOrganize: (id: string, body: LocalFolderReleaseOrganizeSelectionInput) =>
+    requestAsync<LocalFolderReleaseOrganizeSelectionDto>(
+      `/api/local-folders/${encodeURIComponent(id)}/entries/organize-selection`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
   getLocalFolderTracks: (

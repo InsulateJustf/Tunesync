@@ -4,6 +4,7 @@ import {
   LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE,
   type LocalFolderDirectoryEntriesDto,
   type LocalFolderDirectoryEntryDto,
+  type LocalFolderOrganizeHandoff,
   type LocalMusicFolderDto,
 } from '@tunesync/shared';
 import { api } from '../api';
@@ -14,6 +15,7 @@ import { AlertBanner, Button, EmptyState, Modal } from './ui';
 interface LocalFolderBrowserModalProps {
   folder: LocalMusicFolderDto;
   onClose: () => void;
+  onOrganizeSelection: (handoff: LocalFolderOrganizeHandoff, isCurrent: () => boolean) => Promise<void>;
 }
 
 const ENTRY_PRESENTATION: Record<
@@ -30,7 +32,7 @@ export function LocalFolderBrowserModal(props: LocalFolderBrowserModalProps) {
   return <LocalFolderBrowserModalLifetime key={props.folder.id} {...props} />;
 }
 
-function LocalFolderBrowserModalLifetime({ folder, onClose }: LocalFolderBrowserModalProps) {
+function LocalFolderBrowserModalLifetime({ folder, onClose, onOrganizeSelection }: LocalFolderBrowserModalProps) {
   const { t } = useI18n();
   const [relativePath, setRelativePath] = useState('');
   const [page, setPage] = useState(1);
@@ -150,6 +152,7 @@ function LocalFolderBrowserModalLifetime({ folder, onClose }: LocalFolderBrowser
           key={relativePath}
           folderId={folder.id}
           relativePath={relativePath}
+          onOrganizeSelection={onOrganizeSelection}
         />
 
         {error && (

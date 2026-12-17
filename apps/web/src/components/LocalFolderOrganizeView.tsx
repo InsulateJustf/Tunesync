@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, FolderOpen, Play, RefreshCw } from 'lucide-react';
 import type {
   LocalFolderOrganizeConflictPolicy,
+  LocalFolderOrganizeHandoff,
   LocalFolderOrganizeExecuteInput,
   LocalFolderOrganizeLocationMode,
   LocalFolderOrganizePreviewInput,
@@ -26,9 +27,10 @@ import {
 
 interface LocalFolderOrganizeViewProps {
   folders: LocalMusicFolderDto[];
-  handoff?: { folderIds: string[]; trackIds: string[] } | null;
+  handoff?: LocalFolderOrganizeHandoff | null;
   onNotify: (message: string, isError?: boolean) => void;
   onFoldersChanged: () => void;
+  onHandoffConsumed: () => void;
 }
 
 type PresetId = 'classic' | 'year_album' | 'multi_disc' | 'flat' | 'by_format' | 'custom';
@@ -36,6 +38,7 @@ type PresetId = 'classic' | 'year_album' | 'multi_disc' | 'flat' | 'by_format' |
 type OrganizeForm = {
   folderIds: string[];
   trackIds: string[] | null;
+  source: LocalFolderOrganizeHandoff['source'] | null;
   locationMode: LocalFolderOrganizeLocationMode;
   transferMode: LocalFileOperationTransferMode;
   targetRootPath: string;
@@ -101,6 +104,7 @@ function makeInitialForm(
   return {
     folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
     trackIds: handoffTrackIds,
+    source: handoff?.source ?? null,
     locationMode: 'IN_PLACE',
     transferMode: 'MOVE',
     targetRootPath: '',
@@ -177,6 +181,7 @@ export function LocalFolderOrganizeView({
   handoff,
   onNotify,
   onFoldersChanged,
+  onHandoffConsumed,
 }: LocalFolderOrganizeViewProps) {
   const { t, isEn } = useI18n();
   const [form, setForm] = useState<OrganizeForm>(() => makeInitialForm(folders, handoff));
@@ -200,6 +205,7 @@ export function LocalFolderOrganizeView({
         ...current,
         folderIds: handoff?.folderIds.length ? [...handoff.folderIds] : folders.map((folder) => folder.id),
         trackIds: handoff?.trackIds.length ? [...handoff.trackIds] : null,
+        source: handoff?.source ?? null,
       };
     });
   }, [folders, handoff]);
@@ -287,6 +293,7 @@ export function LocalFolderOrganizeView({
         ? [...current.folderIds, folderId]
         : current.folderIds.filter((id) => id !== folderId),
       trackIds: null,
+      source: null,
     }));
   };
 
@@ -345,6 +352,10 @@ export function LocalFolderOrganizeView({
       if (generation !== previewGeneration.current) return;
       setExecuteOpen(false);
       setPreview(null);
+      if (form.source === 'release' && form.transferMode === 'MOVE' && result.batch.failedCount === 0) {
+        setForm((current) => ({ ...current, trackIds: null, source: null }));
+        onHandoffConsumed();
+      }
     } catch (error) {
       if (generation === previewGeneration.current) {
         onNotify(localizeAlertMessage(error instanceof Error ? error.message : String(error), isEn), true);
@@ -388,7 +399,9 @@ export function LocalFolderOrganizeView({
           )}
           {form.trackIds && (
             <p className="rounded-lg bg-blue-50 dark:bg-blue-950/30 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
-              {t('localFolders.organize.keeperHandoff', { count: form.trackIds.length })}
+              {t(form.source === 'release'
+                ? 'localFolders.organize.releaseHandoff'
+                : 'localFolders.organize.keeperHandoff', { count: form.trackIds.length })}
             </p>
           )}
         </section>

@@ -665,6 +665,172 @@ describe('Local Music Folder filesystem browser', () => {
     });
   });
 
+  it('prepares only the selected local release from an unscanned folder and returns its exact track IDs', async () => {
+    const { bundle, root, folder } = await createFixture({ scanImmediately: false });
+    fs.writeFileSync(path.join(root, 'track 02.flac'), buildFlac({
+      TITLE: 'Second Song', ARTIST: 'Selected Artist', ALBUM: 'Selected Album', TRACKNUMBER: '2',
+    }));
+    fs.writeFileSync(path.join(root, 'track 01.flac'), buildFlac({
+      TITLE: 'First Song', ARTIST: 'Selected Artist', ALBUM: 'Selected Album', TRACKNUMBER: '1',
+    }));
+    fs.writeFileSync(path.join(root, 'other.flac'), buildFlac({
+      TITLE: 'Other Song', ARTIST: 'Other Artist', ALBUM: 'Other Album',
+    }));
+
+    const identification = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(identification.statusCode, identification.body).toBe(200);
+    const localGroup = identification.json().groups.find((group: { album: string }) => group.album === 'Selected Album');
+    expect(localGroup).toBeDefined();
+    expect(Object.keys(localGroup).sort()).toEqual(['album', 'artist', 'fileCount', 'groupKey', 'snapshot']);
+
+    const prepared = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+      payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+    });
+
+    expect(prepared.statusCode).toBe(200);
+    expect(prepared.json().folderIds).toEqual([folder.id]);
+    const indexed = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folder.id}/tracks?pageSize=200` });
+    expect(indexed.statusCode).toBe(200);
+    const selectedTracks = indexed.json().tracks.filter((track: { album: string }) => track.album === 'Selected Album');
+    expect(selectedTracks.map((track: { relativePath: string }) => track.relativePath)).toEqual([
+      'track 01.flac',
+      'track 02.flac',
+    ]);
+    expect(indexed.json().tracks.map((track: { album: string }) => track.album)).toEqual([
+      'Selected Album',
+      'Selected Album',
+    ]);
+    expect(prepared.json().trackIds).toEqual(selectedTracks.map((track: { id: string }) => track.id));
+
+    const preview = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/preview',
+      payload: {
+        folderIds: prepared.json().folderIds,
+        trackIds: prepared.json().trackIds,
+        locationMode: 'IN_PLACE',
+        transferMode: 'MOVE',
+        template: '<Album>/<Track> - <Title>',
+        skipMissingCoreTags: false,
+      },
+    });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json().items.map((item: { targetPath: string }) => path.basename(path.dirname(item.targetPath))))
+      .toEqual(['Selected Album', 'Selected Album']);
+  });
+
+  it('rejects a changed release snapshot and a vanished selection before preparation', async () => {
+    const { bundle, root, folder } = await createFixture();
+    fs.writeFileSync(path.join(root, 'first.flac'), buildFlac({ TITLE: 'First', ARTIST: 'Artist', ALBUM: 'Album' }));
+    fs.writeFileSync(path.join(root, 'second.flac'), buildFlac({ TITLE: 'Second', ARTIST: 'Artist', ALBUM: 'Album' }));
+    const identification = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    const localGroup = identification.json().groups[0];
+    fs.unlinkSync(path.join(root, 'second.flac'));
+
+    const stale = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+      payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json()).toEqual({
+      error: 'Local release selection changed. Identify the directory again.',
+    });
+
+    const invalid = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+      payload: { relativePath: '', groupKey: 'INVALID', snapshot: localGroup.snapshot },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json()).toEqual({ error: 'Local folder path is invalid' });
+  });
+
+  it('returns 409 when a selected file disappears while its paths are being refreshed', async () => {
+    const { bundle, root, folder } = await createFixture({ scanImmediately: false });
+    for (let index = 1; index <= 100; index += 1) {
+      const fileName = `race-${String(index).padStart(3, '0')}.flac`;
+      fs.writeFileSync(path.join(root, fileName), buildFlac({
+        TITLE: `Song ${index}`, ARTIST: 'Race Artist', ALBUM: 'Race Album',
+      }));
+    }
+    fs.writeFileSync(path.join(root, 'other.flac'), buildFlac({
+      TITLE: 'Other', ARTIST: 'Other Artist', ALBUM: 'Other Album',
+    }));
+    const identification = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(identification.statusCode).toBe(200);
+    const localGroup = identification.json().groups.find((group: { album: string }) => group.album === 'Race Album');
+    expect(localGroup.fileCount).toBe(100);
+
+    const preparation = bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+      payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+    });
+    const disappearingPath = path.join(root, 'race-100.flac');
+    let removedDuringRefresh = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const indexed = await bundle.app.inject({
+        method: 'GET',
+        url: `/api/local-folders/${folder.id}/tracks`,
+      });
+      if (indexed.json().total >= 25 && indexed.json().total < 100) {
+        fs.unlinkSync(disappearingPath);
+        removedDuringRefresh = true;
+        break;
+      }
+      await delay(1);
+    }
+    expect(removedDuringRefresh).toBe(true);
+    const response = await preparation;
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toEqual({
+      error: 'Local release selection changed. Identify the directory again.',
+    });
+  });
+
+  it('returns asynchronous release preparation through the shared job protocol', async () => {
+    const { bundle, root, folder } = await createFixture({ scanImmediately: false });
+    fs.writeFileSync(path.join(root, 'song.flac'), buildFlac({ TITLE: 'Song', ARTIST: 'Artist', ALBUM: 'Album' }));
+    const identification = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    const localGroup = identification.json().groups[0];
+    const started = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+      headers: { 'x-tunesync-async': '1' },
+      payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+    });
+    expect(started.statusCode).toBe(202);
+    const { jobId } = started.json<{ jobId: string }>();
+    let completedJob: { status: string; result?: { folderIds: string[]; trackIds: string[] } } | null = null;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await delay(20);
+      const jobResponse = await bundle.app.inject({ method: 'GET', url: `/api/jobs/${jobId}` });
+      completedJob = jobResponse.json();
+      if (completedJob?.status !== 'RUNNING') break;
+    }
+    expect(completedJob?.status).toBe('COMPLETED');
+    expect(completedJob?.result).toMatchObject({ folderIds: [folder.id], trackIds: [expect.any(String)] });
+  });
+
   it('denies every protected entries endpoint method to members and permits browser GET and HEAD for admins', async () => {
     const { bundle, root, folder } = await createFixture();
     const configured = await bundle.app.inject({

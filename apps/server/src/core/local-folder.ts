@@ -14,6 +14,8 @@ import {
   type LocalFolderIdentifyReleaseInput,
   type LocalFolderReleaseGroupDto,
   type LocalFolderReleaseIdentificationDto,
+  type LocalFolderReleaseOrganizeSelectionDto,
+  type LocalFolderReleaseOrganizeSelectionInput,
   type LocalFolderMatchItemDto,
   type LocalMusicFolderDto,
   type LocalMusicFolderSettingsDto,
@@ -74,6 +76,7 @@ const LOCAL_FOLDER_ENTRY_FORBIDDEN = 'Local folder entry is not accessible';
 const LOCAL_FOLDER_DIRECTORY_NOT_FOUND = 'Local folder directory was not found';
 export const LOCAL_FOLDER_DIRECTORY_READ_FAILED = 'Could not read local directory';
 export const LOCAL_RELEASE_SELECTION_CHANGED = 'Local release selection changed. Identify the directory again.';
+const LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED = 'Selected release exceeds the 100,000 track limit. Choose a smaller directory.';
 
 function normalizeLocalTagValue(value: string): string {
   return value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
@@ -1135,7 +1138,9 @@ export class LocalMusicFolderService {
   }
 
   private async collectCurrentLayerTagGroups(folderId: string, relativePath: string): Promise<{
+    directory: { absolutePath: string; relativePath: string; nativeRelativePath: string };
     groups: LocalFolderReleaseGroupDto[];
+    fileNamesByGroup: Map<string, string[]>;
     unidentifiedAudioCount: number;
     untaggedArtistAlbums: string[];
   }> {
@@ -1183,11 +1188,14 @@ export class LocalMusicFolderService {
       throw mapBrowsableFilesystemError(error);
     }
 
+    const fileNamesByGroup = new Map<string, string[]>();
     const groups: LocalFolderReleaseGroupDto[] = [...membersByLocalTagGroup.entries()].map(([groupKey, group]) => {
       group.members.sort((left, right) => compareUtf16CodePoints(left.fileName, right.fileName));
+      const fileNames = group.members.map((member) => member.fileName);
+      fileNamesByGroup.set(groupKey, fileNames);
       const first = group.members[0]!;
       const snapshot = crypto.createHash('sha256')
-        .update(group.members.map((member) => member.fileName).join('\u0000'))
+        .update(fileNames.join('\u0000'))
         .digest('hex');
       return {
         groupKey,
@@ -1204,7 +1212,9 @@ export class LocalMusicFolderService {
     );
 
     return {
+      directory,
       groups,
+      fileNamesByGroup,
       unidentifiedAudioCount,
       untaggedArtistAlbums: [...untaggedArtistAlbums].sort(compareUtf16CodePoints),
     };
@@ -1228,7 +1238,9 @@ export class LocalMusicFolderService {
     }
 
     const identification: LocalFolderReleaseIdentificationDto = {
-      ...collected,
+      groups: collected.groups,
+      unidentifiedAudioCount: collected.unidentifiedAudioCount,
+      untaggedArtistAlbums: collected.untaggedArtistAlbums,
       groupKey: selectedLocalTagGroup?.groupKey ?? null,
       lookupStatus: 'NOT_REQUESTED',
       candidates: [],
@@ -1238,6 +1250,95 @@ export class LocalMusicFolderService {
 
     const lookup = await lookupMusicBrainzReleases(selectedLocalTagGroup.album, selectedLocalTagGroup.artist, input.offset);
     return { ...identification, ...lookup };
+  }
+
+  async prepareReleaseOrganizeSelection(
+    folderId: string,
+    input: LocalFolderReleaseOrganizeSelectionInput,
+  ): Promise<LocalFolderReleaseOrganizeSelectionDto> {
+    const collected = await this.collectCurrentLayerTagGroups(folderId, input.relativePath);
+    const selectedGroup = collected.groups.find((group) => group.groupKey === input.groupKey);
+    const fileNames = collected.fileNamesByGroup.get(input.groupKey);
+    if (!selectedGroup || selectedGroup.snapshot !== input.snapshot || !fileNames) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    if (fileNames.length > 100_000) {
+      throw new LocalFolderError(LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED, 400);
+    }
+
+    const ensureDirectoryStillSelected = async () => {
+      try {
+        const currentDirectory = await this.resolveBrowsableDirectory(folderId, input.relativePath);
+        if (
+          currentDirectory.absolutePath !== collected.directory.absolutePath ||
+          currentDirectory.nativeRelativePath !== collected.directory.nativeRelativePath
+        ) {
+          throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+        }
+      } catch (error) {
+        if (error instanceof LocalFolderError && error.statusCode === 500) throw error;
+        throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+      }
+    };
+
+    const absolutePaths = fileNames.map((fileName) => path.join(collected.directory.absolutePath, fileName));
+    const ensureRegularFiles = async () => {
+      for (const absolutePath of absolutePaths) {
+        try {
+          const fileStat = await fs.promises.lstat(absolutePath);
+          if (!fileStat.isFile()) throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+        } catch (error) {
+          if (error instanceof LocalFolderError) throw error;
+          const code = getErrorCode(error);
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+          }
+          throw mapBrowsableFilesystemError(error);
+        }
+      }
+    };
+
+    await ensureDirectoryStillSelected();
+    await ensureRegularFiles();
+    try {
+      await this.refreshTracksAtPaths(absolutePaths);
+    } catch (error) {
+      const code = getErrorCode(error);
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+      }
+      if (error instanceof LocalFolderError) throw error;
+      throw mapBrowsableFilesystemError(error);
+    }
+    await ensureDirectoryStillSelected();
+    await ensureRegularFiles();
+
+    const relativePaths = fileNames.map((fileName) => path.join(collected.directory.nativeRelativePath, fileName));
+    const tracksByPath = new Map<string, string>();
+    for (let offset = 0; offset < relativePaths.length; offset += 500) {
+      const chunk = relativePaths.slice(offset, offset + 500);
+      const rows = this.ctx.db.select({
+        id: localMusicTracks.id,
+        relativePath: localMusicTracks.relativePath,
+      }).from(localMusicTracks).where(and(
+        eq(localMusicTracks.folderId, folderId),
+        inArray(localMusicTracks.relativePath, chunk),
+      )).all();
+      for (const row of rows) {
+        if (tracksByPath.has(row.relativePath)) {
+          throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+        }
+        tracksByPath.set(row.relativePath, row.id);
+      }
+    }
+    if (tracksByPath.size !== relativePaths.length) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    const trackIds = relativePaths.map((relativePath) => tracksByPath.get(relativePath));
+    if (trackIds.some((trackId) => !trackId)) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
+    return { folderIds: [folderId], trackIds: trackIds as string[] };
   }
 
   async listDirectoryEntries(
