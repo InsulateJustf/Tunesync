@@ -29,7 +29,7 @@ import { runMaybeAsync } from '../core/async-jobs.js';
 
 const LOCAL_FOLDER_ORGANIZE_BODY_LIMIT_BYTES = 8 * 1024 * 1024;
 
-function runLocalFolderMaybeAsync<T>(
+function runDirectoryEntryMaybeAsync<T>(
   req: FastifyRequest,
   reply: FastifyReply,
   label: string,
@@ -246,7 +246,7 @@ export function registerLocalFolderRoutes(
     if (!parsed.success) {
       return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
     }
-    return runLocalFolderMaybeAsync(
+    return runDirectoryEntryMaybeAsync(
       req,
       reply,
       `local-folder-release-identify:${id}`,
@@ -260,7 +260,7 @@ export function registerLocalFolderRoutes(
     if (!parsed.success) {
       return reply.code(400).send({ error: LOCAL_FOLDER_PATH_INVALID });
     }
-    return runLocalFolderMaybeAsync(
+    return runDirectoryEntryMaybeAsync(
       req,
       reply,
       `local-folder-release-selection:${id}`,

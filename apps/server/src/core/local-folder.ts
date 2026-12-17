@@ -232,8 +232,10 @@ function mapBrowsableFilesystemError(error: unknown): LocalFolderError {
 
 interface BrowsableDirectory {
   absolutePath: string;
+  rootPath: string;
   relativePath: string;
   nativeRelativePath: string;
+  rootStat: BigIntStats;
   stat: BigIntStats;
 }
 
@@ -242,8 +244,24 @@ interface BrowsableDirectoryReader {
   checkPath?: () => void;
 }
 
+interface TrackRefreshSource {
+  locationPath: string;
+  readPath: string;
+  fileStat?: BigIntStats;
+  beforeRead?: () => void;
+}
+
+
 function sameDirectory(expected: BigIntStats, current: BigIntStats): boolean {
   return current.isDirectory() && current.dev === expected.dev && current.ino === expected.ino;
+}
+
+function isSymlinkAtPath(target: string): boolean {
+  try {
+    return fs.lstatSync(target, { bigint: true }).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 function releaseSelectionError(error: unknown): LocalFolderError {
@@ -978,10 +996,37 @@ export class LocalMusicFolderService {
   async refreshTracksAtPaths(
     filePaths: string[],
     statBigintSync?: (target: string) => BigIntStats,
-    releaseDirectory?: BrowsableDirectoryReader,
+  ): Promise<void> {
+    const statReader = statBigintSync ? async (target: string) => statBigintSync(target) : undefined;
+    return this.refreshTracksAtPathsWithSource(filePaths, statReader, async (filePath) => {
+      const realPath = await fs.promises.realpath(filePath);
+      return { locationPath: realPath, readPath: realPath };
+    });
+  }
+
+  private async refreshReleaseTracksAtPaths(
+    filePaths: string[],
+    reader: BrowsableDirectoryReader,
+  ): Promise<void> {
+    return this.refreshTracksAtPathsWithSource(filePaths, undefined, async (filePath) => {
+      reader.checkPath?.();
+      const readPath = path.join(reader.path, path.basename(filePath));
+      const fileStat = await fs.promises.lstat(readPath, { bigint: true });
+      return {
+        locationPath: filePath,
+        readPath,
+        fileStat,
+        beforeRead: reader.checkPath,
+      };
+    });
+  }
+
+  private async refreshTracksAtPathsWithSource(
+    filePaths: string[],
+    statReader: ((target: string) => Promise<BigIntStats>) | undefined,
+    sourceForPath: (filePath: string) => Promise<TrackRefreshSource>,
   ): Promise<void> {
     const folders = this.ctx.db.select().from(localMusicFolders).all();
-    const statReader = statBigintSync ? async (target: string) => statBigintSync(target) : undefined;
     const locationsByFolder = new Map<string, DirectoryPathLocation[]>();
     for (const folder of folders) {
       try {
@@ -996,16 +1041,10 @@ export class LocalMusicFolderService {
     const refreshedFolderIds = new Set<string>();
     let visitedPaths = 0;
     for (const filePath of new Set(filePaths)) {
-      releaseDirectory?.checkPath?.();
-      const realFilePath = releaseDirectory ? filePath : await fs.promises.realpath(filePath);
-      const readPath = releaseDirectory ? path.join(releaseDirectory.path, path.basename(filePath)) : realFilePath;
-      const releaseFileStat = releaseDirectory && await fs.promises.lstat(readPath, { bigint: true });
-      const fileStat = releaseFileStat ?? await fs.promises.stat(realFilePath);
-      if (!fileStat.isFile()) {
-        if (releaseDirectory) throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
-        continue;
-      }
-      const fileLocations = await getDirectoryPathLocationsAsync(realFilePath, statReader);
+      const source = await sourceForPath(filePath);
+      const fileStat = source.fileStat ?? await fs.promises.stat(source.locationPath);
+      if (!fileStat.isFile()) continue;
+      const fileLocations = await getDirectoryPathLocationsAsync(source.locationPath, statReader);
       for (const folder of folders) {
         const relativePath = relativePathWithinLocations(
           locationsByFolder.get(folder.id) ?? [],
@@ -1016,14 +1055,14 @@ export class LocalMusicFolderService {
           eq(localMusicTracks.folderId, folder.id),
           eq(localMusicTracks.relativePath, relativePath),
         )).get();
-        const modifiedAtMs = releaseFileStat
-          ? Number(releaseFileStat.mtimeNs / 1_000_000n) + Number(releaseFileStat.mtimeNs % 1_000_000n) / 1_000_000
+        const modifiedAtMs = source.fileStat
+          ? Number(source.fileStat.mtimeNs / 1_000_000n) + Number(source.fileStat.mtimeNs % 1_000_000n) / 1_000_000
           : Number(fileStat.mtimeMs);
         const fileSizeBytes = Number(fileStat.size);
         const sameSnapshot = Boolean(previous && previous.fileSizeBytes === fileSizeBytes && previous.modifiedAtMs === modifiedAtMs);
         if (!sameSnapshot || (previous?.tagSchemaVersion ?? 0) < TAG_SCHEMA_VERSION) {
-          releaseDirectory?.checkPath?.();
-          const tags = readAudioFileTags(readPath, relativePath, releaseFileStat);
+          source.beforeRead?.();
+          const tags = readAudioFileTags(source.readPath, relativePath, source.fileStat);
           const row = {
             id: previous?.id ?? `ltrk_${crypto.randomBytes(7).toString('hex')}`,
             folderId: folder.id,
@@ -1113,12 +1152,14 @@ export class LocalMusicFolderService {
     if (!folderRow) throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
 
     let rootPath: string;
+    let rootStat: BigIntStats;
     let directoryStat: BigIntStats;
     try {
       rootPath = await fs.promises.realpath(folderRow.folderPath);
-      directoryStat = await fs.promises.lstat(rootPath, { bigint: true });
-      if (directoryStat.isSymbolicLink()) throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
-      if (!directoryStat.isDirectory()) throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
+      rootStat = await fs.promises.lstat(rootPath, { bigint: true });
+      directoryStat = rootStat;
+      if (rootStat.isSymbolicLink()) throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+      if (!rootStat.isDirectory()) throw new LocalFolderError(LOCAL_FOLDER_DIRECTORY_NOT_FOUND, 404);
     } catch (error) {
       throw mapBrowsableFilesystemError(error);
     }
@@ -1171,8 +1212,10 @@ export class LocalMusicFolderService {
     const nativeRelativePath = path.relative(rootPath, absolutePath);
     return {
       absolutePath,
+      rootPath,
       relativePath: nativeRelativePath.split(path.sep).join('/'),
       nativeRelativePath,
+      rootStat,
       stat: directoryStat,
     };
   }
@@ -1186,13 +1229,42 @@ export class LocalMusicFolderService {
       if (!sameDirectory(directory.stat, stat)) throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
     };
 
+    const openHandles: FileHandle[] = [];
     let handle: FileHandle | undefined;
     try {
       let reader: BrowsableDirectoryReader;
-      // On Linux, a directory descriptor keeps enumeration and child opens on the same directory.
+      // On Linux, descriptor-relative opens keep each child lookup within its verified directory.
       if (process.platform === 'linux') {
         const flags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
-        handle = await fs.promises.open(directory.absolutePath, flags);
+        try {
+          handle = await fs.promises.open(directory.rootPath, flags);
+        } catch (error) {
+          if (getErrorCode(error) === 'ENOTDIR' && isSymlinkAtPath(directory.rootPath)) {
+            throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+          }
+          throw error;
+        }
+        openHandles.push(handle);
+        if (!sameDirectory(directory.rootStat, await handle.stat({ bigint: true }))) {
+          throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+        }
+        for (const segment of directory.relativePath ? directory.relativePath.split('/') : []) {
+          const childPath = path.join(`/proc/self/fd/${handle.fd}`, segment);
+          let childHandle: FileHandle;
+          try {
+            childHandle = await fs.promises.open(childPath, flags);
+          } catch (error) {
+            if (getErrorCode(error) === 'ENOTDIR' && isSymlinkAtPath(childPath)) {
+              throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+            }
+            throw error;
+          }
+          openHandles.push(childHandle);
+          const parentHandle = handle;
+          await parentHandle.close();
+          openHandles.splice(openHandles.indexOf(parentHandle), 1);
+          handle = childHandle;
+        }
         assertIdentity(await handle.stat({ bigint: true }));
         reader = { path: `/proc/self/fd/${handle.fd}` };
       } else {
@@ -1211,7 +1283,9 @@ export class LocalMusicFolderService {
     } catch (error) {
       throw mapBrowsableFilesystemError(error);
     } finally {
-      await handle?.close();
+      const closeResults = await Promise.allSettled(openHandles.map((opened) => opened.close()));
+      const closeFailure = closeResults.find((result) => result.status === 'rejected');
+      if (closeFailure?.status === 'rejected') throw closeFailure.reason;
     }
   }
 
@@ -1340,7 +1414,7 @@ export class LocalMusicFolderService {
     try {
       await this.readBrowsableDirectory(folderId, collected.directory, async (reader) => {
         try {
-          await this.refreshTracksAtPaths(absolutePaths, undefined, reader);
+          await this.refreshReleaseTracksAtPaths(absolutePaths, reader);
         } catch (error) {
           throw releaseSelectionError(error);
         }
