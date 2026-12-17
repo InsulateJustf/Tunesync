@@ -10,6 +10,10 @@ interface LocalFolderReleaseIdentificationPaneProps {
   relativePath: string;
 }
 
+function isConflictError(error: unknown): error is Error & { status: 409 } {
+  return error instanceof Error && 'status' in error && error.status === 409;
+}
+
 export function LocalFolderReleaseIdentificationPane({
   folderId,
   relativePath,
@@ -22,6 +26,13 @@ export function LocalFolderReleaseIdentificationPane({
   const [paginationError, setPaginationError] = useState<string | null>(null);
   const [selectedMbid, setSelectedMbid] = useState<string | null>(null);
   const releaseRequestSequence = useRef(0);
+  const activeLocalTagGroup = releaseIdentification?.groups.find(
+    (tagGroup) => tagGroup.groupKey === releaseIdentification.groupKey,
+  ) ?? null;
+  const resetStaleReleaseCandidates = () => {
+    setReleaseIdentification(null);
+    setSelectedMbid(null);
+  };
 
   useEffect(() => () => {
     releaseRequestSequence.current += 1;
@@ -47,14 +58,7 @@ export function LocalFolderReleaseIdentificationPane({
       if (requestId === releaseRequestSequence.current) setReleaseIdentification(result);
     } catch (requestError) {
       if (requestId !== releaseRequestSequence.current) return;
-      if (
-        requestError instanceof Error &&
-        'status' in requestError &&
-        requestError.status === 409
-      ) {
-        setReleaseIdentification(null);
-        setSelectedMbid(null);
-      }
+      if (isConflictError(requestError)) resetStaleReleaseCandidates();
       setReleaseError(requestError instanceof Error ? requestError.message : String(requestError));
     } finally {
       if (requestId === releaseRequestSequence.current) setReleaseLoading(false);
@@ -63,8 +67,8 @@ export function LocalFolderReleaseIdentificationPane({
 
   const loadMoreReleases = async () => {
     const current = releaseIdentification;
-    const group = current?.groups.find((candidate) => candidate.groupKey === current.groupKey);
-    if (!current || !group || current.nextOffset === null) return;
+    const currentTagGroup = activeLocalTagGroup;
+    if (!current || !currentTagGroup || current.nextOffset === null) return;
 
     const requestId = ++releaseRequestSequence.current;
     setReleaseError(null);
@@ -73,16 +77,19 @@ export function LocalFolderReleaseIdentificationPane({
     try {
       const result = await api.identifyLocalFolderRelease(folderId, {
         relativePath,
-        groupKey: group.groupKey,
-        snapshot: group.snapshot,
+        groupKey: currentTagGroup.groupKey,
+        snapshot: currentTagGroup.snapshot,
         offset: current.nextOffset,
       });
       if (requestId !== releaseRequestSequence.current) return;
 
-      const resultGroup = result.groups.find((candidate) => candidate.groupKey === group.groupKey);
-      if (result.groupKey !== group.groupKey || !resultGroup || resultGroup.snapshot !== group.snapshot) {
-        setReleaseIdentification(null);
-        setSelectedMbid(null);
+      const resultGroup = result.groups.find((tagGroup) => tagGroup.groupKey === currentTagGroup.groupKey);
+      if (
+        result.groupKey !== currentTagGroup.groupKey ||
+        !resultGroup ||
+        resultGroup.snapshot !== currentTagGroup.snapshot
+      ) {
+        resetStaleReleaseCandidates();
         setReleaseError(t('localFolders.browser.snapshotChanged'));
         return;
       }
@@ -108,13 +115,8 @@ export function LocalFolderReleaseIdentificationPane({
       });
     } catch (requestError) {
       if (requestId !== releaseRequestSequence.current) return;
-      if (
-        requestError instanceof Error &&
-        'status' in requestError &&
-        requestError.status === 409
-      ) {
-        setReleaseIdentification(null);
-        setSelectedMbid(null);
+      if (isConflictError(requestError)) {
+        resetStaleReleaseCandidates();
         setReleaseError(requestError.message);
       } else {
         setPaginationError(t('localFolders.browser.pageUnavailable'));
@@ -123,10 +125,6 @@ export function LocalFolderReleaseIdentificationPane({
       if (requestId === releaseRequestSequence.current) setReleasePageLoading(false);
     }
   };
-
-  const activeLocalTagGroup = releaseIdentification?.groups.find(
-    (group) => group.groupKey === releaseIdentification.groupKey,
-  ) ?? null;
 
   return (
     <section className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-zinc-800" aria-labelledby="local-folder-release-identification-title">

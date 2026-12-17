@@ -147,7 +147,7 @@ function LocalFolderBrowserModalLifetime({ folder, onClose }: LocalFolderBrowser
         </nav>
 
         <LocalFolderReleaseIdentificationPane
-          key={`${folder.id}:${relativePath}`}
+          key={relativePath}
           folderId={folder.id}
           relativePath={relativePath}
         />
