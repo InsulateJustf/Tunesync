@@ -13,7 +13,6 @@ import type {
   MappingStatus,
   MatchCandidate,
   ParsedTransferTrack,
-  LocalFolderOrganizeReleaseOverride,
   Platform,
   ReviewBucket,
   ReviewReason,
@@ -1567,6 +1566,13 @@ export type LocalFolderOrganizePreviewStatus =
   | 'SKIPPED_MISSING_TAGS'
   | 'UNCHANGED'
   | 'UNSUPPORTED_HARDLINK';
+
+export interface LocalFolderOrganizeReleaseOverride {
+  mbid: string;
+  title: string;
+  artist: string;
+  year: string | null;
+}
 
 export interface LocalFolderOrganizeHandoff {
   folderIds: string[];

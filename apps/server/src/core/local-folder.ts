@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import {
   LOCAL_FOLDER_DIRECTORY_ENTRIES_PAGE_SIZE,
+  LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT,
   LocalFolderDirectoryPathSchema,
   type CanonicalTrack,
   type CreateLocalMusicFolderInput,
@@ -76,7 +77,7 @@ const LOCAL_FOLDER_ENTRY_FORBIDDEN = 'Local folder entry is not accessible';
 const LOCAL_FOLDER_DIRECTORY_NOT_FOUND = 'Local folder directory was not found';
 export const LOCAL_FOLDER_DIRECTORY_READ_FAILED = 'Could not read local directory';
 export const LOCAL_RELEASE_SELECTION_CHANGED = 'Local release selection changed. Identify the directory again.';
-const LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED = 'Selected release exceeds the 100,000 track limit. Choose a smaller directory.';
+const LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED = `Selected release exceeds the ${LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT.toLocaleString('en-US')} track limit. Choose a smaller directory.`;
 
 function normalizeLocalTagValue(value: string): string {
   return value.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
@@ -1262,7 +1263,7 @@ export class LocalMusicFolderService {
     if (!selectedGroup || selectedGroup.snapshot !== input.snapshot || !fileNames) {
       throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
     }
-    if (fileNames.length > 100_000) {
+    if (fileNames.length > LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT) {
       throw new LocalFolderError(LOCAL_RELEASE_TRACK_LIMIT_EXCEEDED, 400);
     }
 

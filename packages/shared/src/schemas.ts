@@ -1722,20 +1722,14 @@ export const LocalFolderDedupQuarantineSchema = z.object({
 });
 export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQuarantineSchema>;
 
-export const LocalFolderOrganizeReleaseOverrideSchema = z.object({
-  mbid: z.string().uuid(),
-  title: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
-  artist: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
-  year: z.string().regex(/^\d{4}$/).nullable(),
-});
-export type LocalFolderOrganizeReleaseOverride = z.infer<typeof LocalFolderOrganizeReleaseOverrideSchema>;
+export const LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT = 100_000;
 
 const LocalFolderOrganizeBaseSchema = z.object({
   folderIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
     (folderIds) => new Set(folderIds).size === folderIds.length,
     'Local Music Folders must be unique',
   ),
-  trackIds: z.array(z.string().trim().min(1)).min(1).max(100_000).refine(
+  trackIds: z.array(z.string().trim().min(1)).min(1).max(LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT).refine(
     (trackIds) => new Set(trackIds).size === trackIds.length,
     'Tracks must be unique',
   ).optional(),
@@ -1745,7 +1739,6 @@ const LocalFolderOrganizeBaseSchema = z.object({
   template: z.string().trim().min(1).max(2000).default('<AlbumArtist>/<Album>/<Track> - <Title>'),
   conflictPolicy: z.enum(['SKIP', 'APPEND_SUFFIX']).default('SKIP'),
   skipMissingCoreTags: z.boolean().default(true),
-  releaseOverride: LocalFolderOrganizeReleaseOverrideSchema.optional(),
 });
 
 function refineOrganizeLocation(
@@ -1766,13 +1759,6 @@ function refineOrganizeLocation(
       message: 'IN_PLACE organization only supports MOVE transfer mode',
     });
   }
-  if (input.releaseOverride && (input.folderIds.length !== 1 || !input.trackIds?.length)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ['releaseOverride'],
-      message: 'Release overrides require one folder and a non-empty track selection',
-    });
-  }
 }
 
 export const LocalFolderOrganizePreviewSchema = LocalFolderOrganizeBaseSchema.superRefine(refineOrganizeLocation);
@@ -1787,7 +1773,7 @@ export const LocalFolderOrganizeExecuteItemSchema = z.object({
 export type LocalFolderOrganizeExecuteItemInput = z.infer<typeof LocalFolderOrganizeExecuteItemSchema>;
 
 export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeBaseSchema.extend({
-  items: z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(100_000).refine(
+  items: z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT).refine(
     (items) => new Set(items.map((item) => item.trackId)).size === items.length,
     'Tracks must be unique',
   ),

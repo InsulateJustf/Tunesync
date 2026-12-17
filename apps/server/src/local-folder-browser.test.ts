@@ -4,7 +4,7 @@ import http, { type Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { buildServer, type ServerBundle } from './app.js';
 import { encryptJson } from './db/crypto.js';
@@ -776,31 +776,31 @@ describe('Local Music Folder filesystem browser', () => {
     const localGroup = identification.json().groups.find((group: { album: string }) => group.album === 'Race Album');
     expect(localGroup.fileCount).toBe(100);
 
-    const preparation = bundle.app.inject({
-      method: 'POST',
-      url: `/api/local-folders/${folder.id}/entries/organize-selection`,
-      payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
-    });
-    const disappearingPath = path.join(root, 'race-100.flac');
+    const disappearingPath = path.join(fs.realpathSync(root), 'race-100.flac');
+    const realpath = fs.promises.realpath.bind(fs.promises);
     let removedDuringRefresh = false;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const indexed = await bundle.app.inject({
-        method: 'GET',
-        url: `/api/local-folders/${folder.id}/tracks`,
-      });
-      if (indexed.json().total >= 25 && indexed.json().total < 100) {
-        fs.unlinkSync(disappearingPath);
+    const realpathSpy = vi.spyOn(fs.promises, 'realpath').mockImplementation((filePath, options) => {
+      if (!removedDuringRefresh && filePath === disappearingPath) {
+        fs.unlinkSync(filePath);
         removedDuringRefresh = true;
-        break;
       }
-      await delay(1);
-    }
-    expect(removedDuringRefresh).toBe(true);
-    const response = await preparation;
-    expect(response.statusCode).toBe(409);
-    expect(response.json()).toEqual({
-      error: 'Local release selection changed. Identify the directory again.',
+      return realpath(filePath, options);
     });
+    try {
+      const response = await bundle.app.inject({
+        method: 'POST',
+        url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+        payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+      });
+      expect(removedDuringRefresh).toBe(true);
+      expect(fs.existsSync(disappearingPath)).toBe(false);
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toEqual({
+        error: 'Local release selection changed. Identify the directory again.',
+      });
+    } finally {
+      realpathSpy.mockRestore();
+    }
   });
 
   it('returns asynchronous release preparation through the shared job protocol', async () => {
