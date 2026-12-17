@@ -126,6 +126,7 @@ interface MbSearchResponse {
 
 const MusicBrainzReleaseSearchResponseSchema = z.object({
   releases: z.array(z.record(z.unknown())),
+  count: z.number().int().nonnegative().safe(),
 });
 
 export interface MusicBrainzReleaseLookup {
@@ -294,6 +295,7 @@ async function fetchMusicBrainzJson<T>(pathAndQuery: string): Promise<{ ok: bool
 export async function lookupMusicBrainzReleases(
   album: string,
   artist: string,
+  offset = 0,
 ): Promise<MusicBrainzReleaseLookup> {
   const escapedAlbum = escapeLucenePhrase(album);
   const escapedArtist = escapeLucenePhrase(artist);
@@ -302,9 +304,8 @@ export async function lookupMusicBrainzReleases(
   }
 
   const query = `release:"${escapedAlbum}" AND artist:"${escapedArtist}"`;
-  const response = await fetchMusicBrainzJson<unknown>(
-    `/release?query=${encodeURIComponent(query)}&fmt=json&limit=25&offset=0`,
-  );
+  const params = new URLSearchParams({ query, fmt: 'json', limit: '25', offset: String(offset) });
+  const response = await fetchMusicBrainzJson<unknown>(`/release?${params.toString()}`);
   if (!response.ok) {
     return { lookupStatus: 'UNAVAILABLE', candidates: [], nextOffset: null };
   }
@@ -314,6 +315,7 @@ export async function lookupMusicBrainzReleases(
   }
 
   const releases = parsedResponse.data.releases;
+  const count = parsedResponse.data.count;
   const candidates: LocalFolderReleaseCandidateDto[] = [];
   const seenMbids = new Set<string>();
   for (const release of releases) {
@@ -390,7 +392,9 @@ export async function lookupMusicBrainzReleases(
   return {
     lookupStatus: candidates.length > 0 ? 'MATCHES' : 'NO_MATCH',
     candidates,
-    nextOffset: null,
+    nextOffset: releases.length > 0 && offset + releases.length < count
+      ? offset + releases.length
+      : null,
   };
 }
 

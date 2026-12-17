@@ -1812,6 +1812,12 @@ export type LocalFolderDirectoryEntriesQuery = z.infer<typeof LocalFolderDirecto
 
 export const LocalFolderIdentifyReleaseSchema = LocalFolderDirectoryPathSchema.extend({
   groupKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  snapshot: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  offset: z.number().int().nonnegative().safe().default(0),
+}).superRefine((input, context) => {
+  if ((input.offset > 0 || input.snapshot !== undefined) && !input.groupKey) {
+    context.addIssue({ code: 'custom', path: ['groupKey'], message: 'Required for release pagination' });
+  }
 });
 export type LocalFolderIdentifyReleaseInput = z.infer<typeof LocalFolderIdentifyReleaseSchema>;
 

@@ -18,6 +18,8 @@ export function LocalFolderReleaseIdentificationPane({
   const [releaseIdentification, setReleaseIdentification] = useState<LocalFolderReleaseIdentificationDto | null>(null);
   const [releaseError, setReleaseError] = useState<string | null>(null);
   const [releaseLoading, setReleaseLoading] = useState(false);
+  const [releasePageLoading, setReleasePageLoading] = useState(false);
+  const [paginationError, setPaginationError] = useState<string | null>(null);
   const [selectedMbid, setSelectedMbid] = useState<string | null>(null);
   const releaseRequestSequence = useRef(0);
 
@@ -29,6 +31,8 @@ export function LocalFolderReleaseIdentificationPane({
     const requestId = ++releaseRequestSequence.current;
     const previous = releaseIdentification;
     setReleaseError(null);
+    setPaginationError(null);
+    setReleasePageLoading(false);
     setSelectedMbid(null);
     setReleaseLoading(true);
     setReleaseIdentification(preserveGroups && previous
@@ -37,6 +41,7 @@ export function LocalFolderReleaseIdentificationPane({
     try {
       const result = await api.identifyLocalFolderRelease(folderId, {
         relativePath,
+        offset: 0,
         ...(groupKey ? { groupKey } : {}),
       });
       if (requestId === releaseRequestSequence.current) setReleaseIdentification(result);
@@ -53,6 +58,69 @@ export function LocalFolderReleaseIdentificationPane({
       setReleaseError(requestError instanceof Error ? requestError.message : String(requestError));
     } finally {
       if (requestId === releaseRequestSequence.current) setReleaseLoading(false);
+    }
+  };
+
+  const loadMoreReleases = async () => {
+    const current = releaseIdentification;
+    const group = current?.groups.find((candidate) => candidate.groupKey === current.groupKey);
+    if (!current || !group || current.nextOffset === null) return;
+
+    const requestId = ++releaseRequestSequence.current;
+    setReleaseError(null);
+    setPaginationError(null);
+    setReleasePageLoading(true);
+    try {
+      const result = await api.identifyLocalFolderRelease(folderId, {
+        relativePath,
+        groupKey: group.groupKey,
+        snapshot: group.snapshot,
+        offset: current.nextOffset,
+      });
+      if (requestId !== releaseRequestSequence.current) return;
+
+      const resultGroup = result.groups.find((candidate) => candidate.groupKey === group.groupKey);
+      if (result.groupKey !== group.groupKey || !resultGroup || resultGroup.snapshot !== group.snapshot) {
+        setReleaseIdentification(null);
+        setSelectedMbid(null);
+        setReleaseError(t('localFolders.browser.snapshotChanged'));
+        return;
+      }
+      if (result.lookupStatus === 'UNAVAILABLE') {
+        setPaginationError(t('localFolders.browser.pageUnavailable'));
+        return;
+      }
+      if (result.lookupStatus === 'NO_MATCH') {
+        setReleaseIdentification((previous) => previous ? { ...previous, nextOffset: null } : previous);
+        return;
+      }
+
+      setReleaseIdentification((previous) => {
+        if (!previous || previous.groupKey !== group.groupKey) return previous;
+        const seenMbids = new Set(previous.candidates.map((candidate) => candidate.mbid));
+        const candidates = [...previous.candidates];
+        for (const candidate of result.candidates) {
+          if (seenMbids.has(candidate.mbid)) continue;
+          seenMbids.add(candidate.mbid);
+          candidates.push(candidate);
+        }
+        return { ...previous, lookupStatus: 'MATCHES', candidates, nextOffset: result.nextOffset };
+      });
+    } catch (requestError) {
+      if (requestId !== releaseRequestSequence.current) return;
+      if (
+        requestError instanceof Error &&
+        'status' in requestError &&
+        requestError.status === 409
+      ) {
+        setReleaseIdentification(null);
+        setSelectedMbid(null);
+        setReleaseError(requestError.message);
+      } else {
+        setPaginationError(t('localFolders.browser.pageUnavailable'));
+      }
+    } finally {
+      if (requestId === releaseRequestSequence.current) setReleasePageLoading(false);
     }
   };
 
@@ -280,6 +348,25 @@ export function LocalFolderReleaseIdentificationPane({
                   </article>
                 );
               })}
+              {releaseIdentification.nextOffset !== null && (
+                <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-zinc-700">
+                  {paginationError && (
+                    <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+                      {paginationError}
+                    </p>
+                  )}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={releasePageLoading}
+                    onClick={() => void loadMoreReleases()}
+                  >
+                    {t(paginationError
+                      ? 'localFolders.browser.retryReleasePage'
+                      : 'localFolders.browser.loadMoreReleases')}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>

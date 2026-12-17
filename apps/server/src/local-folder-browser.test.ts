@@ -530,6 +530,88 @@ describe('Local Music Folder filesystem browser', () => {
       .toMatchObject({ total: 0, tracks: [] });
   });
 
+  it('loads MusicBrainz release pages and rejects a stale local snapshot before querying upstream', async () => {
+    const requests: URL[] = [];
+    await startMusicBrainzStub((requestUrl) => {
+      requests.push(requestUrl);
+      const offset = Number(requestUrl.searchParams.get('offset'));
+      const releases = offset === 25 ? [25] : Array.from({ length: 25 }, (_, index) => index);
+      return {
+        body: {
+          count: 26,
+          offset,
+          releases: releases.map((index) => ({
+            id: `123e4567-e89b-12d3-a456-${index.toString(16).padStart(12, '0')}`,
+            title: `Edition ${index + 1}`,
+            'artist-credit': [{ name: 'Page Artist' }],
+          })),
+        },
+      };
+    });
+    const { bundle, root, folder } = await createFixture();
+    fs.writeFileSync(path.join(root, 'song.flac'), buildFlac({ ALBUM: 'Paged Album', ARTIST: 'Page Artist' }));
+
+    const firstPage = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(firstPage.statusCode).toBe(200);
+    expect(firstPage.json().candidates).toHaveLength(25);
+    expect(firstPage.json()).toMatchObject({ nextOffset: 25, lookupStatus: 'MATCHES' });
+    const selectedGroup = firstPage.json().groups[0];
+
+    const nextPage = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: {
+        relativePath: '',
+        groupKey: selectedGroup.groupKey,
+        snapshot: selectedGroup.snapshot,
+        offset: 25,
+      },
+    });
+    expect(nextPage.statusCode).toBe(200);
+    expect(nextPage.json()).toMatchObject({
+      groupKey: selectedGroup.groupKey,
+      lookupStatus: 'MATCHES',
+      candidates: [{ mbid: '123e4567-e89b-12d3-a456-000000000019', title: 'Edition 26' }],
+      nextOffset: null,
+    });
+    expect(requests.map((requestUrl) => requestUrl.searchParams.get('offset'))).toEqual(['0', '25']);
+
+    fs.writeFileSync(path.join(root, 'new-song.flac'), buildFlac({ ALBUM: 'Paged Album', ARTIST: 'Page Artist' }));
+    const stalePage = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: {
+        relativePath: '',
+        groupKey: selectedGroup.groupKey,
+        snapshot: selectedGroup.snapshot,
+        offset: 25,
+      },
+    });
+    expect(stalePage.statusCode).toBe(409);
+    expect(stalePage.json()).toEqual({ error: 'Local release selection changed. Identify the directory again.' });
+    expect(requests).toHaveLength(2);
+
+    for (const payload of [
+      { relativePath: '', offset: -1 },
+      { relativePath: '', offset: Number.MAX_SAFE_INTEGER + 1 },
+      { relativePath: '', offset: 1 },
+      { relativePath: '', snapshot: 'a'.repeat(64) },
+    ]) {
+      const invalid = await bundle.app.inject({
+        method: 'POST',
+        url: `/api/local-folders/${folder.id}/entries/identify-release`,
+        payload,
+      });
+      expect(invalid.statusCode).toBe(400);
+      expect(invalid.json()).toEqual({ error: 'Local folder path is invalid' });
+    }
+    expect(requests).toHaveLength(2);
+  });
+
   it('keeps the local album tag group for empty and unavailable MusicBrainz results', async () => {
     let statusCode = 200;
     let body: unknown = { releases: [], count: 0, offset: 0 };

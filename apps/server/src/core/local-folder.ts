@@ -1223,6 +1223,9 @@ export class LocalMusicFolderService {
     if (input.groupKey && !selectedLocalTagGroup) {
       throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
     }
+    if (input.snapshot && input.snapshot !== selectedLocalTagGroup?.snapshot) {
+      throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
+    }
 
     const identification: LocalFolderReleaseIdentificationDto = {
       ...collected,
@@ -1233,7 +1236,7 @@ export class LocalMusicFolderService {
     };
     if (!selectedLocalTagGroup) return identification;
 
-    const lookup = await lookupMusicBrainzReleases(selectedLocalTagGroup.album, selectedLocalTagGroup.artist);
+    const lookup = await lookupMusicBrainzReleases(selectedLocalTagGroup.album, selectedLocalTagGroup.artist, input.offset);
     return { ...identification, ...lookup };
   }
 
