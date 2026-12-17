@@ -1,8 +1,11 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT } from '@tunesync/shared';
 import type {
   LocalFileOperationMutationDto,
   LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizeExecuteRequestInput,
   LocalFolderOrganizePreviewInput,
   LocalFolderOrganizePreviewItemDto,
   LocalFolderOrganizePreviewResultDto,
@@ -155,6 +158,29 @@ function withSuffix(filePath: string, suffix: number): string {
   return path.join(parsed.dir, `${base}${ending}`);
 }
 
+function fingerprintReadyItems(items: readonly LocalFolderOrganizePreviewItemDto[]): string {
+  const readyCount = items.reduce((count, item) => count + Number(item.status === 'READY'), 0);
+  const hash = createHash('sha256');
+  hash.update('tunesync-organize-ready-v1\0');
+  const count = Buffer.allocUnsafe(4);
+  count.writeUInt32BE(readyCount);
+  hash.update(count);
+  const fieldLength = Buffer.allocUnsafe(4);
+  const addField = (value: string): void => {
+    fieldLength.writeUInt32BE(Buffer.byteLength(value, 'utf8'));
+    hash.update(fieldLength);
+    hash.update(value, 'utf8');
+  };
+  for (const item of items) {
+    if (item.status !== 'READY') continue;
+    addField(item.trackId);
+    addField(item.targetPath);
+    addField(String(item.expectedFileSizeBytes));
+    addField(String(item.expectedModifiedAtMs));
+  }
+  return hash.digest('hex');
+}
+
 type Candidate = {
   track: LocalMusicTrackDto;
   folderName: string;
@@ -183,8 +209,9 @@ export class LocalFolderOrganizeService {
     const folders = this.localFolders.listFolders();
     const folderById = new Map(folders.map((folder) => [folder.id, folder]));
     const tracks = this.localFolders.listTracksForFolders(input.folderIds);
-    const selectedTracks = input.trackIds
-      ? tracks.filter((track) => input.trackIds!.includes(track.id))
+    const selectedTrackIds = input.trackIds ? new Set(input.trackIds) : null;
+    const selectedTracks = selectedTrackIds
+      ? tracks.filter((track) => selectedTrackIds.has(track.id))
       : tracks;
     if (input.trackIds && selectedTracks.length !== input.trackIds.length) {
       throw new LocalFolderError('A selected track is not in the requested Local Music Folders', 400);
@@ -339,43 +366,71 @@ export class LocalFolderOrganizeService {
         throw new LocalFolderError(`Cannot inspect target directory: ${folder.folderPath}`, 400);
       }
     });
+    const items = candidates.map((candidate) => candidate.item);
     const result: LocalFolderOrganizePreviewResultDto = {
       locationMode: input.locationMode,
       transferMode: input.transferMode,
       template: input.template,
       targetRootPath,
       targetFolderRegistered,
-      items: candidates.map((candidate) => candidate.item),
+      items,
+      readyItemsFingerprint: fingerprintReadyItems(items),
       warnings: [],
     };
     return result;
   }
 
-  async execute(input: LocalFolderOrganizeExecuteInput): Promise<LocalFileOperationMutationDto> {
+  async execute(input: LocalFolderOrganizeExecuteRequestInput): Promise<LocalFileOperationMutationDto> {
     assertTransferMode(input.locationMode, input.transferMode);
     const preview = await this.preview(input);
-    const previewByTrack = new Map(preview.items.map((item) => [item.trackId, item]));
-    const foldersById = new Map(this.localFolders.listFolders().map((folder) => [folder.id, folder]));
-    for (const item of input.items) {
-      const planned = previewByTrack.get(item.trackId);
-      if (!planned) throw new LocalFolderError('A selected track is not in the organize preview', 400);
-      const folder = foldersById.get(planned.folderId);
-      if (!folder) throw new LocalFolderError('A selected track no longer belongs to a Local Music Folder', 409);
-      const allowedRoot = preview.targetRootPath ?? folder.folderPath;
-      const requestedTarget = path.resolve(item.targetPath);
-      if (requestedTarget === path.resolve(allowedRoot) || !isWithin(allowedRoot, requestedTarget)) {
-        throw new LocalFolderError('The requested target path is outside its allowed root', 400);
+    let operationInput: LocalFolderOrganizeExecuteInput;
+    if ('items' in input) {
+      const previewByTrack = new Map(preview.items.map((item) => [item.trackId, item]));
+      const foldersById = new Map(this.localFolders.listFolders().map((folder) => [folder.id, folder]));
+      for (const item of input.items) {
+        const planned = previewByTrack.get(item.trackId);
+        if (!planned) throw new LocalFolderError('A selected track is not in the organize preview', 400);
+        const folder = foldersById.get(planned.folderId);
+        if (!folder) throw new LocalFolderError('A selected track no longer belongs to a Local Music Folder', 409);
+        const allowedRoot = preview.targetRootPath ?? folder.folderPath;
+        const requestedTarget = path.resolve(item.targetPath);
+        if (requestedTarget === path.resolve(allowedRoot) || !isWithin(allowedRoot, requestedTarget)) {
+          throw new LocalFolderError('The requested target path is outside its allowed root', 400);
+        }
+        if (
+          planned.status !== 'READY' || planned.targetPath !== item.targetPath ||
+          planned.expectedFileSizeBytes !== item.expectedFileSizeBytes ||
+          planned.expectedModifiedAtMs !== item.expectedModifiedAtMs
+        ) {
+          throw new LocalFolderError('The organize preview is stale or the requested target does not match its template.', 409);
+        }
       }
-      if (
-        planned.status !== 'READY' || planned.targetPath !== item.targetPath ||
-        planned.expectedFileSizeBytes !== item.expectedFileSizeBytes ||
-        planned.expectedModifiedAtMs !== item.expectedModifiedAtMs
-      ) {
+      operationInput = input;
+    } else {
+      const { readyItemsFingerprint, ...options } = input;
+      if (readyItemsFingerprint !== preview.readyItemsFingerprint) {
         throw new LocalFolderError('The organize preview is stale or the requested target does not match its template.', 409);
       }
+      const items: LocalFolderOrganizeExecuteInput['items'] = [];
+      for (const item of preview.items) {
+        if (item.status !== 'READY') continue;
+        if (items.length === LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT) {
+          throw new LocalFolderError('Organize execution request is invalid', 400);
+        }
+        items.push({
+          trackId: item.trackId,
+          targetPath: item.targetPath,
+          expectedFileSizeBytes: item.expectedFileSizeBytes,
+          expectedModifiedAtMs: item.expectedModifiedAtMs,
+        });
+      }
+      if (items.length === 0) {
+        throw new LocalFolderError('The organize preview is stale or the requested target does not match its template.', 409);
+      }
+      operationInput = { ...options, items };
     }
     return this.fileOps.organizeTracks({
-      ...input,
+      ...operationInput,
       cleanupEmptyDirs: input.transferMode === 'MOVE' && input.cleanupEmptyDirs,
     });
   }

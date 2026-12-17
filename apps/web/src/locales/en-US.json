@@ -1479,6 +1479,7 @@
   "localFolders.browser.pageUnavailable": "Could not load more releases right now. Your loaded editions and selection are preserved.",
   "localFolders.browser.snapshotChanged": "The local release files changed. Identify the directory again.",
   "localFolders.browser.status.noMatch": "MusicBrainz found no match. The local album and artist tags are preserved.",
+  "localFolders.browser.status.noMatchMore": "No usable match was found on this page. More MusicBrainz results are available.",
   "localFolders.browser.status.unavailable": "MusicBrainz is temporarily unavailable. The local album and artist tags are preserved. You can retry.",
   "localFolders.browser.candidatesTitle": "Release editions to review",
   "localFolders.browser.releaseType.label": "Type",

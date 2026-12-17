@@ -93,6 +93,7 @@ const PreviewResponseSchema = z.object({
   targetRootPath: z.string().nullable(),
   targetFolderRegistered: z.boolean(),
   warnings: z.array(z.string()),
+  readyItemsFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   items: z.array(z.object({
     trackId: z.string(),
     folderId: z.string(),
@@ -174,6 +175,69 @@ async function completedAsyncJob(bundle: ServerBundle, jobId: string): Promise<u
 }
 
 describe('local folder organize HTTP API', () => {
+  it('accepts a maximum-size track selection through the bounded preview route', async () => {
+    const dataDir = tempDir('tunesync-organize-large-preview-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const trackIds = Array.from({ length: 100_000 }, (_, index) => `missing-track-${String(index).padStart(6, '0')}`);
+    const payload = { folderIds: [folderId], trackIds };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(1024 * 1024);
+
+    const response = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/preview',
+      payload,
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({
+      error: 'A selected track is not in the requested Local Music Folders',
+    });
+  });
+
+  it('executes a matching compact preview and rejects a changed target fingerprint', async () => {
+    const dataDir = tempDir('tunesync-organize-compact-execute-');
+    const musicRoot = path.join(dataDir, 'music');
+    fs.mkdirSync(musicRoot);
+    const sourcePath = path.join(musicRoot, 'loose.flac');
+    const audioBytes = taggedFlac('Compact Song');
+    fs.writeFileSync(sourcePath, audioBytes);
+    const bundle = await buildServer({ dataDir });
+    bundles.push(bundle);
+    const folderId = await registerFolder(bundle, musicRoot);
+    const options = { folderIds: [folderId], template: '<AlbumArtist>/<Album>/<Title>' };
+    const preview = await previewOrganize(bundle, options);
+    expect(preview.readyItemsFingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+    const staleResponse = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: {
+        folderIds: [folderId],
+        template: '<Title>',
+        readyItemsFingerprint: preview.readyItemsFingerprint,
+      },
+    });
+    expect(staleResponse.statusCode).toBe(409);
+    expect(staleResponse.json()).toMatchObject({
+      error: 'The organize preview is stale or the requested target does not match its template.',
+    });
+    expect(fs.readFileSync(sourcePath)).toEqual(audioBytes);
+
+    const executeResponse = await bundle.app.inject({
+      method: 'POST',
+      url: '/api/local-folders/organize/execute',
+      payload: { ...options, readyItemsFingerprint: preview.readyItemsFingerprint },
+    });
+    expect(executeResponse.statusCode, executeResponse.body).toBe(200);
+    const mutation = MutationResponseSchema.parse(executeResponse.json());
+    expect(mutation.batch.movedCount).toBe(1);
+    expect(mutation.items[0]?.targetPath).toBe(preview.items[0]?.targetPath);
+    expect(fs.existsSync(sourcePath)).toBe(false);
+    expect(fs.readFileSync(preview.items[0]!.targetPath)).toEqual(audioBytes);
+  });
   it('previews tag-derived paths, moves unchanged audio bytes, and restores the original path', async () => {
     const dataDir = tempDir('tunesync-organize-data-');
     const musicRoot = path.join(dataDir, 'music');

@@ -518,22 +518,37 @@ function inferFromRelativePath(relativePath: string): {
   return { title, artists, album };
 }
 
-function readRawAudioTags(absolutePath: string): {
+function assertAudioFileSnapshot(fd: number, expected: fs.BigIntStats): void {
+  const opened = fs.fstatSync(fd, { bigint: true });
+  if (!opened.isFile() || opened.dev !== expected.dev || opened.ino !== expected.ino ||
+    opened.size !== expected.size || opened.mtimeNs !== expected.mtimeNs || opened.ctimeNs !== expected.ctimeNs) {
+    throw Object.assign(new Error('Audio file changed while reading tags'), { code: 'ESTALE' });
+  }
+}
+
+function readTagBytes(fd: number, length: number, position: number): Buffer {
+  const buffer = Buffer.allocUnsafe(length);
+  const bytesRead = fs.readSync(fd, buffer, 0, length, position);
+  return bytesRead === length ? buffer : buffer.subarray(0, bytesRead);
+}
+
+function readRawAudioTags(absolutePath: string, expectedFile?: fs.BigIntStats): {
   ext: string;
   acc: RawMetaAccumulator;
   readFailed: boolean;
 } {
   const ext = path.extname(absolutePath).toLowerCase();
-  const fileSizeBytes = fs.statSync(absolutePath).size;
+  const fileSizeBytes = expectedFile ? Number(expectedFile.size) : fs.statSync(absolutePath).size;
   const acc: RawMetaAccumulator = { artists: [], rawArtists: [] };
   let readFailed = false;
 
   let fd: number | null = null;
   try {
-    fd = fs.openSync(absolutePath, 'r');
-    const readLen = Math.min(fileSizeBytes, HEADER_READ_BYTES);
-    const headBuf = Buffer.allocUnsafe(readLen);
-    fs.readSync(fd, headBuf, 0, readLen, 0);
+    fd = fs.openSync(absolutePath, expectedFile
+      ? fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+      : 'r');
+    if (expectedFile) assertAudioFileSnapshot(fd, expectedFile);
+    const headBuf = readTagBytes(fd, Math.min(fileSizeBytes, HEADER_READ_BYTES), 0);
 
     if (ext === '.flac') {
       parseFlac(headBuf, fileSizeBytes, acc);
@@ -542,16 +557,13 @@ function readRawAudioTags(absolutePath: string): {
       acc.codecLossless = false;
       parseId3v2(headBuf, acc);
       if ((!acc.title || acc.artists.length === 0) && fileSizeBytes >= 128) {
-        const tail = Buffer.allocUnsafe(128);
-        fs.readSync(fd, tail, 0, 128, fileSizeBytes - 128);
-        parseId3v1Tail(tail, acc);
+        parseId3v1Tail(readTagBytes(fd, 128, fileSizeBytes - 128), acc);
       }
     } else if (ext === '.m4a' || ext === '.alac' || ext === '.aac') {
       parseMp4Atoms(headBuf, 0, headBuf.length, acc);
       if (!acc.title && fileSizeBytes > HEADER_READ_BYTES) {
         const tailSize = Math.min(fileSizeBytes, HEADER_READ_BYTES);
-        const tailBuf = Buffer.allocUnsafe(tailSize);
-        fs.readSync(fd, tailBuf, 0, tailSize, fileSizeBytes - tailSize);
+        const tailBuf = readTagBytes(fd, tailSize, fileSizeBytes - tailSize);
         const moovIdx = tailBuf.indexOf(Buffer.from('moov', 'ascii'));
         if (moovIdx >= 4) parseMp4Atoms(tailBuf, moovIdx - 4, tailBuf.length, acc);
       }
@@ -563,7 +575,9 @@ function readRawAudioTags(absolutePath: string): {
       const id3Idx = headBuf.indexOf(Buffer.from('ID3', 'ascii'));
       if (id3Idx >= 0) parseId3v2(headBuf.subarray(id3Idx), acc);
     }
-  } catch {
+    if (expectedFile) assertAudioFileSnapshot(fd, expectedFile);
+  } catch (error) {
+    if (expectedFile) throw error;
     readFailed = true;
   } finally {
     if (fd !== null) {
@@ -580,7 +594,9 @@ function readRawAudioTags(absolutePath: string): {
 
 export function readEmbeddedReleaseTags(absolutePath: string): { album: string | null; artist: string | null } {
   try {
-    const { acc, readFailed } = readRawAudioTags(absolutePath);
+    const file = fs.lstatSync(absolutePath, { bigint: true });
+    if (!file.isFile()) return { album: null, artist: null };
+    const { acc, readFailed } = readRawAudioTags(absolutePath, file);
     if (readFailed) return { album: null, artist: null };
 
     const album = acc.album?.trim() || null;
@@ -607,8 +623,8 @@ export function readEmbeddedReleaseTags(absolutePath: string): { album: string |
   }
 }
 
-export function readAudioFileTags(absolutePath: string, relativePath: string): ParsedAudioTags {
-  const { ext, acc } = readRawAudioTags(absolutePath);
+export function readAudioFileTags(absolutePath: string, relativePath: string, expectedFile?: fs.BigIntStats): ParsedAudioTags {
+  const { ext, acc } = readRawAudioTags(absolutePath, expectedFile);
   const fallback = inferFromRelativePath(relativePath);
   const dedupArtists: string[] = [];
   const seenArtists = new Set<string>();

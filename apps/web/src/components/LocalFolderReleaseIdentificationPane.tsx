@@ -211,10 +211,7 @@ export function LocalFolderReleaseIdentificationPane({
           size="sm"
           loading={releaseLoading}
           disabled={preparingOrganize}
-          onClick={() => void identifyRelease(
-            releaseIdentification?.groupKey ?? undefined,
-            Boolean(releaseIdentification?.groupKey),
-          )}
+          onClick={() => void identifyRelease(undefined, Boolean(releaseIdentification))}
         >
           {!releaseLoading && <RefreshCw className="size-3.5" />}
           {t(releaseIdentification ? 'localFolders.browser.reidentify' : 'localFolders.browser.identify')}
@@ -317,7 +314,9 @@ export function LocalFolderReleaseIdentificationPane({
               )}
               {releaseIdentification.lookupStatus === 'NO_MATCH' && (
                 <p role="status" className="mt-2 text-sm text-slate-700 dark:text-zinc-300">
-                  {t('localFolders.browser.status.noMatch')}
+                  {t(releaseIdentification.nextOffset === null
+                    ? 'localFolders.browser.status.noMatch'
+                    : 'localFolders.browser.status.noMatchMore')}
                   <span className="ml-2 rounded-full bg-slate-200 px-2 py-0.5 text-xs dark:bg-zinc-700">
                     {t('localFolders.browser.releaseType.UNKNOWN')}
                   </span>
@@ -440,26 +439,26 @@ export function LocalFolderReleaseIdentificationPane({
                   </Button>
                 </div>
               )}
-              {releaseIdentification.nextOffset !== null && (
-                <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-zinc-700">
-                  {paginationError && (
-                    <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
-                      {paginationError}
-                    </p>
-                  )}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    loading={releasePageLoading}
-                    disabled={preparingOrganize}
-                    onClick={() => void loadMoreReleases()}
-                  >
-                    {t(paginationError
-                      ? 'localFolders.browser.retryReleasePage'
-                      : 'localFolders.browser.loadMoreReleases')}
-                  </Button>
-                </div>
+            </div>
+          )}
+          {releaseIdentification.nextOffset !== null && (
+            <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-zinc-700">
+              {paginationError && (
+                <p role="status" className="text-sm text-amber-800 dark:text-amber-200">
+                  {paginationError}
+                </p>
               )}
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={releasePageLoading}
+                disabled={preparingOrganize}
+                onClick={() => void loadMoreReleases()}
+              >
+                {t(paginationError
+                  ? 'localFolders.browser.retryReleasePage'
+                  : 'localFolders.browser.loadMoreReleases')}
+              </Button>
             </div>
           )}
         </div>

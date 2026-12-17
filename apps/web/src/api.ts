@@ -75,7 +75,7 @@ import type {
   LocalFolderDedupScanInput,
   LocalFolderDedupScanResultDto,
   LocalFolderDedupQuarantineInput,
-  LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizeExecuteRequestInput,
   LocalFolderOrganizePreviewInput,
   LocalFolderOrganizePreviewResultDto,
   LocalFileOperationDetailDto,
@@ -1499,7 +1499,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  executeLocalFolderOrganize: (body: LocalFolderOrganizeExecuteInput) =>
+  executeLocalFolderOrganize: (body: LocalFolderOrganizeExecuteRequestInput) =>
     requestAsync<LocalFileOperationMutationDto>('/api/local-folders/organize/execute', {
       method: 'POST',
       body: JSON.stringify(body),

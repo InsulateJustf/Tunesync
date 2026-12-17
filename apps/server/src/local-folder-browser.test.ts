@@ -13,7 +13,6 @@ import { appSettings } from './db/index.js';
 const bundles: ServerBundle[] = [];
 const tempDirs: string[] = [];
 const musicBrainzServers: Server[] = [];
-let previousMusicBrainzApiBase: string | undefined;
 
 function tempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -71,9 +70,6 @@ function buildFlac(tags: Record<string, string>): Buffer {
 async function startMusicBrainzStub(
   handler: (requestUrl: URL) => { statusCode?: number; body: unknown },
 ): Promise<void> {
-  if (previousMusicBrainzApiBase === undefined) {
-    previousMusicBrainzApiBase = process.env.MUSICBRAINZ_API_BASE;
-  }
   const server = http.createServer((request, response) => {
     const requestUrl = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`);
     const result = handler(requestUrl);
@@ -86,7 +82,7 @@ async function startMusicBrainzStub(
   await listening;
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('MusicBrainz test server did not bind a TCP port');
-  process.env.MUSICBRAINZ_API_BASE = `http://127.0.0.1:${address.port}/ws/2`;
+  vi.stubEnv('MUSICBRAINZ_API_BASE', `http://127.0.0.1:${address.port}/ws/2`);
   musicBrainzServers.push(server);
 }
 
@@ -96,9 +92,7 @@ afterEach(async () => {
     server.close();
     await closed;
   }
-  if (previousMusicBrainzApiBase === undefined) delete process.env.MUSICBRAINZ_API_BASE;
-  else process.env.MUSICBRAINZ_API_BASE = previousMusicBrainzApiBase;
-  previousMusicBrainzApiBase = undefined;
+  vi.unstubAllEnvs();
   await Promise.all(bundles.splice(0).map((bundle) => bundle.app.close()));
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -726,6 +720,7 @@ describe('Local Music Folder filesystem browser', () => {
   });
 
   it('rejects a changed release snapshot and a vanished selection before preparation', async () => {
+    await startMusicBrainzStub(() => ({ body: { count: 0, releases: [] } }));
     const { bundle, root, folder } = await createFixture();
     fs.writeFileSync(path.join(root, 'first.flac'), buildFlac({ TITLE: 'First', ARTIST: 'Artist', ALBUM: 'Album' }));
     fs.writeFileSync(path.join(root, 'second.flac'), buildFlac({ TITLE: 'Second', ARTIST: 'Artist', ALBUM: 'Album' }));
@@ -756,54 +751,95 @@ describe('Local Music Folder filesystem browser', () => {
     expect(invalid.json()).toEqual({ error: 'Local folder path is invalid' });
   });
 
-  it('returns 409 when a selected file disappears while its paths are being refreshed', async () => {
-    const { bundle, root, folder } = await createFixture({ scanImmediately: false });
-    for (let index = 1; index <= 100; index += 1) {
-      const fileName = `race-${String(index).padStart(3, '0')}.flac`;
-      fs.writeFileSync(path.join(root, fileName), buildFlac({
-        TITLE: `Song ${index}`, ARTIST: 'Race Artist', ALBUM: 'Race Album',
-      }));
-    }
-    fs.writeFileSync(path.join(root, 'other.flac'), buildFlac({
-      TITLE: 'Other', ARTIST: 'Other Artist', ALBUM: 'Other Album',
-    }));
-    const identification = await bundle.app.inject({
-      method: 'POST',
-      url: `/api/local-folders/${folder.id}/entries/identify-release`,
-      payload: { relativePath: '' },
-    });
-    expect(identification.statusCode).toBe(200);
-    const localGroup = identification.json().groups.find((group: { album: string }) => group.album === 'Race Album');
-    expect(localGroup.fileCount).toBe(100);
-
-    const disappearingPath = path.join(fs.realpathSync(root), 'race-100.flac');
-    const realpath = fs.promises.realpath.bind(fs.promises);
-    let removedDuringRefresh = false;
-    const realpathSpy = vi.spyOn(fs.promises, 'realpath').mockImplementation((filePath, options) => {
-      if (!removedDuringRefresh && filePath === disappearingPath) {
-        fs.unlinkSync(filePath);
-        removedDuringRefresh = true;
-      }
-      return realpath(filePath, options);
-    });
-    try {
-      const response = await bundle.app.inject({
+  it.each(['removed', 'added', 'retagged'] as const)(
+    'returns 409 when a release member is %s during preparation',
+    async (change) => {
+      await startMusicBrainzStub(() => ({ body: { count: 0, releases: [] } }));
+      const { bundle, root, folder } = await createFixture();
+      const firstFile = path.join(root, 'first.flac');
+      const secondFile = path.join(root, 'second.flac');
+      const tags = { TITLE: 'Song', ARTIST: 'Artist', ALBUM: 'Album' };
+      fs.writeFileSync(firstFile, buildFlac(tags));
+      fs.writeFileSync(secondFile, buildFlac(tags));
+      const identification = await bundle.app.inject({
         method: 'POST',
-        url: `/api/local-folders/${folder.id}/entries/organize-selection`,
-        payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+        url: `/api/local-folders/${folder.id}/entries/identify-release`,
+        payload: {},
       });
-      expect(removedDuringRefresh).toBe(true);
-      expect(fs.existsSync(disappearingPath)).toBe(false);
-      expect(response.statusCode).toBe(409);
-      expect(response.json()).toEqual({
-        error: 'Local release selection changed. Identify the directory again.',
+      expect(identification.statusCode).toBe(200);
+      const localGroup = identification.json().groups[0];
+      expect(localGroup.fileCount).toBe(2);
+
+      const lstat = fs.promises.lstat.bind(fs.promises);
+      let changePending = true;
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((filePath, options) => {
+        if (changePending && path.basename(String(filePath)) === 'second.flac') {
+          changePending = false;
+          if (change === 'removed') fs.unlinkSync(secondFile);
+          else if (change === 'added') fs.writeFileSync(path.join(root, 'third.flac'), buildFlac(tags));
+          else fs.writeFileSync(firstFile, buildFlac({ ...tags, ALBUM: 'Another Album' }));
+        }
+        return lstat(filePath, options);
       });
-    } finally {
-      realpathSpy.mockRestore();
+      try {
+        const response = await bundle.app.inject({
+          method: 'POST',
+          url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+          payload: { groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+        });
+        expect(response.statusCode).toBe(409);
+        expect(response.json()).toEqual({ error: 'Local release selection changed. Identify the directory again.' });
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    },
+  );
+
+  it('returns a continuation offset when all first-page release candidates are invalid', async () => {
+    await startMusicBrainzStub((url) => ({ body: {
+      count: 2,
+      releases: url.searchParams.get('offset') === '0'
+        ? [{ id: 'invalid' }]
+        : [{ id: '123e4567-e89b-42d3-a456-426614174000', title: 'Later release', 'artist-credit': [{ name: 'Artist' }] }],
+    } }));
+    const { bundle, root, folder } = await createFixture();
+    fs.writeFileSync(path.join(root, 'song.flac'), buildFlac({ ARTIST: 'Artist', ALBUM: 'Album' }));
+    const url = `/api/local-folders/${folder.id}/entries/identify-release`;
+    const firstPage = await bundle.app.inject({ method: 'POST', url, payload: {} });
+    expect(firstPage.statusCode).toBe(200);
+    expect(firstPage.json()).toMatchObject({ lookupStatus: 'NO_MATCH', candidates: [], nextOffset: 1 });
+    const { groupKey, snapshot } = firstPage.json().groups[0];
+    const secondPage = await bundle.app.inject({ method: 'POST', url, payload: { groupKey, snapshot, offset: 1 } });
+    expect(secondPage.statusCode).toBe(200);
+    expect(secondPage.json()).toMatchObject({
+      lookupStatus: 'MATCHES', candidates: [{ title: 'Later release' }], nextOffset: null,
+    });
+  });
+
+  it.each(['identify-release', 'organize-selection'])('sanitizes %s storage failures in both response modes', async (endpoint) => {
+    const { bundle, folder } = await createFixture();
+    bundle.ctx.sqlite.exec('ALTER TABLE local_music_folders RENAME TO unavailable_folders');
+    const url = `/api/local-folders/${folder.id}/entries/${endpoint}`;
+    const payload = { groupKey: 'a'.repeat(64), snapshot: 'b'.repeat(64) };
+    const direct = await bundle.app.inject({ method: 'POST', url, payload });
+    expect(direct.statusCode).toBe(500);
+    expect(direct.json()).toEqual({ error: 'Could not read local directory' });
+
+    const started = await bundle.app.inject({ method: 'POST', url, payload, headers: { 'x-tunesync-async': '1' } });
+    expect(started.statusCode).toBe(202);
+    const { jobId } = started.json<{ jobId: string }>();
+    let job: { status: string; error?: string; errorStatusCode?: number } | undefined;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const result = await bundle.app.inject({ method: 'GET', url: `/api/jobs/${jobId}` });
+      job = result.json();
+      if (job?.status !== 'RUNNING') break;
+      await delay(20);
     }
+    expect(job).toMatchObject({ status: 'FAILED', errorStatusCode: 500, error: 'Could not read local directory' });
   });
 
   it('returns asynchronous release preparation through the shared job protocol', async () => {
+    await startMusicBrainzStub(() => ({ body: { count: 0, releases: [] } }));
     const { bundle, root, folder } = await createFixture({ scanImmediately: false });
     fs.writeFileSync(path.join(root, 'song.flac'), buildFlac({ TITLE: 'Song', ARTIST: 'Artist', ALBUM: 'Album' }));
     const identification = await bundle.app.inject({

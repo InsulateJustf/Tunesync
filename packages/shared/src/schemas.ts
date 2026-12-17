@@ -1724,6 +1724,8 @@ export type LocalFolderDedupQuarantineInput = z.infer<typeof LocalFolderDedupQua
 
 export const LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT = 100_000;
 
+const LocalFolderDigestSchema = z.string().regex(/^[a-f0-9]{64}$/);
+
 export const LocalFolderOrganizeReleaseOverrideSchema = z.object({
   mbid: z.string().uuid(),
   title: z.string().trim().min(1).max(1000).refine((value) => !value.includes('\0')),
@@ -1788,16 +1790,45 @@ export const LocalFolderOrganizeExecuteItemSchema = z.object({
 });
 export type LocalFolderOrganizeExecuteItemInput = z.infer<typeof LocalFolderOrganizeExecuteItemSchema>;
 
-export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeBaseSchema.extend({
-  items: z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT).refine(
-    (items) => new Set(items.map((item) => item.trackId)).size === items.length,
-    'Tracks must be unique',
-  ),
+const LocalFolderOrganizeExecuteItemsSchema = z.array(LocalFolderOrganizeExecuteItemSchema).min(1).max(LOCAL_FOLDER_ORGANIZE_TRACK_LIMIT).refine(
+  (items) => new Set(items.map((item) => item.trackId)).size === items.length,
+  'Tracks must be unique',
+);
+
+const LocalFolderOrganizeExecuteOptionsSchema = LocalFolderOrganizeBaseSchema.extend({
   includeSidecars: z.boolean().default(true),
   cleanupEmptyDirs: z.boolean().default(false),
   registerTargetFolderIfMissing: z.boolean().default(true),
+});
+
+export const LocalFolderOrganizeExecuteSchema = LocalFolderOrganizeExecuteOptionsSchema.extend({
+  items: LocalFolderOrganizeExecuteItemsSchema,
 }).superRefine(refineOrganizeInput);
 export type LocalFolderOrganizeExecuteInput = z.infer<typeof LocalFolderOrganizeExecuteSchema>;
+
+const LocalFolderOrganizeExecuteRequestBodySchema = LocalFolderOrganizeExecuteOptionsSchema.extend({
+  items: LocalFolderOrganizeExecuteItemsSchema.optional(),
+  readyItemsFingerprint: LocalFolderDigestSchema.optional(),
+}).superRefine((input, context) => {
+  refineOrganizeInput(input, context);
+  if ((input.items === undefined) === (input.readyItemsFingerprint === undefined)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Provide either explicit organize items or a ready-items fingerprint',
+    });
+  }
+});
+
+export const LocalFolderOrganizeExecuteRequestSchema = LocalFolderOrganizeExecuteRequestBodySchema.transform(
+  ({ items, readyItemsFingerprint, ...options }) => items !== undefined
+    ? { ...options, items }
+    : { ...options, readyItemsFingerprint: readyItemsFingerprint! },
+);
+export type LocalFolderOrganizeExecuteRequestInput = z.infer<typeof LocalFolderOrganizeExecuteRequestSchema>;
+export type LocalFolderOrganizeCompactExecuteInput = Extract<
+  LocalFolderOrganizeExecuteRequestInput,
+  { readyItemsFingerprint: string }
+>;
 
 export const LocalFileOperationItemSelectionSchema = z.object({
   itemIds: z.array(z.string().trim().min(1)).min(1).max(1000).refine(
@@ -1828,11 +1859,9 @@ export const LocalFolderDirectoryEntriesQuerySchema = LocalFolderDirectoryPathSc
 });
 export type LocalFolderDirectoryEntriesQuery = z.infer<typeof LocalFolderDirectoryEntriesQuerySchema>;
 
-const LocalFolderReleaseHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
-
 export const LocalFolderIdentifyReleaseSchema = LocalFolderDirectoryPathSchema.extend({
-  groupKey: LocalFolderReleaseHashSchema.optional(),
-  snapshot: LocalFolderReleaseHashSchema.optional(),
+  groupKey: LocalFolderDigestSchema.optional(),
+  snapshot: LocalFolderDigestSchema.optional(),
   offset: z.number().int().nonnegative().safe().default(0),
 }).superRefine((input, context) => {
   if ((input.offset > 0 || input.snapshot !== undefined) && !input.groupKey) {
@@ -1842,8 +1871,8 @@ export const LocalFolderIdentifyReleaseSchema = LocalFolderDirectoryPathSchema.e
 export type LocalFolderIdentifyReleaseInput = z.infer<typeof LocalFolderIdentifyReleaseSchema>;
 
 export const LocalFolderReleaseOrganizeSelectionSchema = LocalFolderDirectoryPathSchema.extend({
-  groupKey: LocalFolderReleaseHashSchema,
-  snapshot: LocalFolderReleaseHashSchema,
+  groupKey: LocalFolderDigestSchema,
+  snapshot: LocalFolderDigestSchema,
 });
 export type LocalFolderReleaseOrganizeSelectionInput = z.infer<typeof LocalFolderReleaseOrganizeSelectionSchema>;
 

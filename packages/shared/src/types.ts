@@ -1594,6 +1594,7 @@ export interface LocalFolderOrganizePreviewResultDto {
   targetRootPath: string | null;
   targetFolderRegistered: boolean;
   items: LocalFolderOrganizePreviewItemDto[];
+  readyItemsFingerprint: string;
   warnings: string[];
 }
 

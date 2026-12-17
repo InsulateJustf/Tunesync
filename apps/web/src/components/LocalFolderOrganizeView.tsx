@@ -3,7 +3,7 @@ import { ArrowRight, FolderOpen, Play, RefreshCw } from 'lucide-react';
 import type {
   LocalFolderOrganizeConflictPolicy,
   LocalFolderOrganizeHandoff,
-  LocalFolderOrganizeExecuteInput,
+  LocalFolderOrganizeCompactExecuteInput,
   LocalFolderOrganizeLocationMode,
   LocalFolderOrganizePreviewInput,
   LocalFolderOrganizePreviewResultDto,
@@ -333,14 +333,9 @@ export function LocalFolderOrganizeView({
   const executeOrganize = async () => {
     if (!preview || readyItems.length === 0 || executing) return;
     const generation = previewGeneration.current;
-    const input: LocalFolderOrganizeExecuteInput = {
+    const input: LocalFolderOrganizeCompactExecuteInput = {
       ...toPreviewInput(form),
-      items: readyItems.map((item) => ({
-        trackId: item.trackId,
-        targetPath: item.targetPath,
-        expectedFileSizeBytes: item.expectedFileSizeBytes,
-        expectedModifiedAtMs: item.expectedModifiedAtMs,
-      })),
+      readyItemsFingerprint: preview.readyItemsFingerprint,
       includeSidecars: form.includeSidecars,
       cleanupEmptyDirs: form.transferMode === 'MOVE' && form.cleanupEmptyDirs,
       registerTargetFolderIfMissing: form.registerTargetFolderIfMissing,
