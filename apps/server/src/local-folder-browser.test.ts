@@ -267,6 +267,94 @@ describe('Local Music Folder filesystem browser', () => {
     expect(isolationFailure.body).not.toContain(actualRoot);
   });
 
+  it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
+    'browses a readable nested directory through a search-only registered root',
+    async () => {
+      const { bundle, root, folder } = await createFixture();
+      const nestedPath = path.join(root, 'Readable');
+      fs.mkdirSync(nestedPath);
+      fs.writeFileSync(path.join(nestedPath, 'song.flac'), 'audio');
+      const originalRootMode = fs.statSync(root).mode & 0o777;
+      const originalNestedMode = fs.statSync(nestedPath).mode & 0o777;
+
+      try {
+        fs.chmodSync(nestedPath, 0o755);
+        fs.chmodSync(root, 0o111);
+
+        const nested = await bundle.app.inject({ method: 'GET', url: entriesUrl(folder.id, 'Readable') });
+        expect(nested.statusCode).toBe(200);
+        expect(nested.json()).toMatchObject({
+          relativePath: 'Readable',
+          entries: [{ name: 'song.flac', kind: 'FILE' }],
+          total: 1,
+          page: 1,
+          pageSize: 100,
+        });
+
+        const rootListing = await bundle.app.inject({ method: 'GET', url: entriesUrl(folder.id) });
+        expect(rootListing.statusCode).toBe(403);
+        expect(rootListing.json()).toEqual({ error: 'Local folder entry is not accessible' });
+        expect(rootListing.body).not.toContain(root);
+      } finally {
+        fs.chmodSync(nestedPath, originalNestedMode);
+        fs.chmodSync(root, originalRootMode);
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'preserves a directory read HTTP error when closing its handle also fails',
+    async () => {
+      const { bundle, root, folder } = await createFixture();
+      const open = fs.promises.open.bind(fs.promises);
+      const readdir = fs.promises.readdir.bind(fs.promises);
+      let rootHandleFd: number | undefined;
+      let listingFailed = false;
+      let closeFailed = false;
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (filePath, flags, mode) => {
+        const handle = await open(filePath, flags, mode);
+        if (path.resolve(String(filePath)) !== path.resolve(root)) return handle;
+        rootHandleFd = handle.fd;
+        const close = handle.close.bind(handle);
+        return new Proxy(handle, {
+          get(target, property) {
+            if (property === 'close') {
+              return async () => {
+                await close();
+                closeFailed = true;
+                throw Object.assign(new Error('Synthetic close failure'), { code: 'EIO' });
+              };
+            }
+            const value = Reflect.get(target, property, target) as unknown;
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+      });
+      const readdirSpy = vi.spyOn(fs.promises, 'readdir').mockImplementation((directory, options) => {
+        if (rootHandleFd !== undefined && String(directory) === `/proc/self/fd/${rootHandleFd}`) {
+          listingFailed = true;
+          return Promise.reject(Object.assign(new Error('Synthetic listing failure'), { code: 'EACCES' }));
+        }
+        return readdir(directory, options);
+      });
+
+      const response = await (async () => {
+        try {
+          return await bundle.app.inject({ method: 'GET', url: entriesUrl(folder.id) });
+        } finally {
+          readdirSpy.mockRestore();
+          openSpy.mockRestore();
+        }
+      })();
+
+      expect(listingFailed).toBe(true);
+      expect(closeFailed).toBe(true);
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual({ error: 'Local folder entry is not accessible' });
+      expect(response.body).not.toContain(root);
+    },
+  );
+
   it('returns 404 when the registered root disappears or becomes a file', async () => {
     const missingFixture = await createFixture();
     fs.rmdirSync(missingFixture.root);
@@ -717,6 +805,61 @@ describe('Local Music Folder filesystem browser', () => {
     expect(preview.statusCode).toBe(200);
     expect(preview.json().items.map((item: { targetPath: string }) => path.basename(path.dirname(item.targetPath))))
       .toEqual(['Selected Album', 'Selected Album']);
+  });
+
+  it('returns 409 when refreshing a selected member observed as a directory', async () => {
+    await startMusicBrainzStub(() => ({ body: { count: 0, releases: [] } }));
+    const { bundle, root, folder } = await createFixture();
+    const firstFile = path.join(root, 'first.flac');
+    const laterFile = path.join(root, 'later.flac');
+    const tags = { TITLE: 'Song', ARTIST: 'Artist', ALBUM: 'Album' };
+    fs.writeFileSync(firstFile, buildFlac(tags));
+    fs.writeFileSync(laterFile, buildFlac(tags));
+    const firstBytes = fs.readFileSync(firstFile);
+    const laterBytes = fs.readFileSync(laterFile);
+
+    const scanned = await bundle.app.inject({ method: 'POST', url: `/api/local-folders/${folder.id}/scan` });
+    expect(scanned.statusCode).toBe(200);
+    const indexedBefore = await bundle.app.inject({ method: 'GET', url: `/api/local-folders/${folder.id}/tracks?pageSize=200` });
+    expect(indexedBefore.statusCode).toBe(200);
+    expect(indexedBefore.json().tracks.map((track: { relativePath: string }) => track.relativePath).sort())
+      .toEqual(['first.flac', 'later.flac']);
+
+    const identification = await bundle.app.inject({
+      method: 'POST',
+      url: `/api/local-folders/${folder.id}/entries/identify-release`,
+      payload: { relativePath: '' },
+    });
+    expect(identification.statusCode).toBe(200);
+    const localGroup = identification.json().groups[0];
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const directoryStat = await realLstat(root, { bigint: true });
+    let observedAsDirectory = false;
+    const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((filePath, options) => {
+      if (!observedAsDirectory && path.basename(String(filePath)) === 'first.flac') {
+        observedAsDirectory = true;
+        return Promise.resolve(directoryStat);
+      }
+      return realLstat(filePath, options);
+    });
+
+    const prepared = await (async () => {
+      try {
+        return await bundle.app.inject({
+          method: 'POST',
+          url: `/api/local-folders/${folder.id}/entries/organize-selection`,
+          payload: { relativePath: '', groupKey: localGroup.groupKey, snapshot: localGroup.snapshot },
+        });
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    })();
+
+    expect(observedAsDirectory).toBe(true);
+    expect(prepared.statusCode).toBe(409);
+    expect(prepared.json()).toEqual({ error: 'Local release selection changed. Identify the directory again.' });
+    expect(fs.readFileSync(firstFile)).toEqual(firstBytes);
+    expect(fs.readFileSync(laterFile)).toEqual(laterBytes);
   });
 
   it('rejects a changed release snapshot and a vanished selection before preparation', async () => {

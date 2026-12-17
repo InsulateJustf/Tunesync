@@ -264,6 +264,20 @@ function isSymlinkAtPath(target: string): boolean {
   }
 }
 
+const LINUX_O_PATH = 0o10000000; // Linux O_PATH uses asm-generic UAPI 010000000; Node does not expose it.
+
+async function openLinuxBrowsableDirectory(target: string): Promise<FileHandle> {
+  const flags = LINUX_O_PATH | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+  try {
+    return await fs.promises.open(target, flags);
+  } catch (error) {
+    if (getErrorCode(error) === 'ENOTDIR' && isSymlinkAtPath(target)) {
+      throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
+    }
+    throw error;
+  }
+}
+
 function releaseSelectionError(error: unknown): LocalFolderError {
   const code = getErrorCode(error);
   if (
@@ -1012,6 +1026,7 @@ export class LocalMusicFolderService {
       reader.checkPath?.();
       const readPath = path.join(reader.path, path.basename(filePath));
       const fileStat = await fs.promises.lstat(readPath, { bigint: true });
+      if (!fileStat.isFile()) throw new LocalFolderError(LOCAL_RELEASE_SELECTION_CHANGED, 409);
       return {
         locationPath: filePath,
         readPath,
@@ -1229,41 +1244,22 @@ export class LocalMusicFolderService {
       if (!sameDirectory(directory.stat, stat)) throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
     };
 
-    const openHandles: FileHandle[] = [];
     let handle: FileHandle | undefined;
+    let outcome: { value: T } | { error: LocalFolderError };
     try {
       let reader: BrowsableDirectoryReader;
       // On Linux, descriptor-relative opens keep each child lookup within its verified directory.
       if (process.platform === 'linux') {
-        const flags = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
-        try {
-          handle = await fs.promises.open(directory.rootPath, flags);
-        } catch (error) {
-          if (getErrorCode(error) === 'ENOTDIR' && isSymlinkAtPath(directory.rootPath)) {
-            throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
-          }
-          throw error;
-        }
-        openHandles.push(handle);
+        handle = await openLinuxBrowsableDirectory(directory.rootPath);
         if (!sameDirectory(directory.rootStat, await handle.stat({ bigint: true }))) {
           throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
         }
         for (const segment of directory.relativePath ? directory.relativePath.split('/') : []) {
           const childPath = path.join(`/proc/self/fd/${handle.fd}`, segment);
-          let childHandle: FileHandle;
-          try {
-            childHandle = await fs.promises.open(childPath, flags);
-          } catch (error) {
-            if (getErrorCode(error) === 'ENOTDIR' && isSymlinkAtPath(childPath)) {
-              throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
-            }
-            throw error;
-          }
-          openHandles.push(childHandle);
+          const childHandle = await openLinuxBrowsableDirectory(childPath);
           const parentHandle = handle;
-          await parentHandle.close();
-          openHandles.splice(openHandles.indexOf(parentHandle), 1);
           handle = childHandle;
+          await parentHandle.close();
         }
         assertIdentity(await handle.stat({ bigint: true }));
         reader = { path: `/proc/self/fd/${handle.fd}` };
@@ -1279,14 +1275,24 @@ export class LocalMusicFolderService {
       if (directory.absolutePath !== current.absolutePath || !sameDirectory(directory.stat, current.stat)) {
         throw new LocalFolderError(LOCAL_FOLDER_ENTRY_FORBIDDEN, 403);
       }
-      return result;
+      outcome = { value: result };
     } catch (error) {
-      throw mapBrowsableFilesystemError(error);
-    } finally {
-      const closeResults = await Promise.allSettled(openHandles.map((opened) => opened.close()));
-      const closeFailure = closeResults.find((result) => result.status === 'rejected');
-      if (closeFailure?.status === 'rejected') throw closeFailure.reason;
+      outcome = { error: mapBrowsableFilesystemError(error) };
     }
+
+    let closeFailure: { error: unknown } | undefined;
+    if (handle) {
+      const ownedHandle = handle;
+      handle = undefined;
+      try {
+        await ownedHandle.close();
+      } catch (error) {
+        closeFailure = { error };
+      }
+    }
+    if ('error' in outcome) throw outcome.error;
+    if (closeFailure) throw mapBrowsableFilesystemError(closeFailure.error);
+    return outcome.value;
   }
 
   private async collectCurrentLayerTagGroups(folderId: string, relativePath: string): Promise<{
