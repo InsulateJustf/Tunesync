@@ -103,7 +103,7 @@ export function LocalFolderReleaseIdentificationPane({
       }
 
       setReleaseIdentification((previous) => {
-        if (!previous || previous.groupKey !== group.groupKey) return previous;
+        if (!previous || previous.groupKey !== currentTagGroup.groupKey) return previous;
         const seenMbids = new Set(previous.candidates.map((candidate) => candidate.mbid));
         const candidates = [...previous.candidates];
         for (const candidate of result.candidates) {
